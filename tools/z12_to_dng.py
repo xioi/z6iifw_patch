@@ -33,13 +33,18 @@ def pack_values(kind, values):
     raise ValueError(f'Unsupported TIFF field type {kind}')
 
 
-def write_dng(path, raw, force=False):
+def write_dng(path, raw, force=False, profile=None, black_level=None):
     if path.exists() and not force:
         raise FileExistsError(f'{path} exists; use --force to replace it')
     height, width = raw.shape
     if width % 2 or height % 2:
         raise ValueError('Bayer dimensions must be even')
     pixels = raw.astype('<u2', copy=False).tobytes()
+    matrix = profile['color_matrix'] if profile else ((1, 1), (0, 1), (0, 1), (0, 1), (1, 1), (0, 1), (0, 1), (0, 1), (1, 1))
+    if len(matrix) != 9:
+        raise ValueError('DNG ColorMatrix must contain nine rational values')
+    white_level = profile.get('white_level', 4095) if profile else 4095
+    illuminant = profile.get('calibration_illuminant', 21) if profile else 21
     entries = [
         (254, 4, 1, 0),
         (256, 4, 1, width),
@@ -62,13 +67,24 @@ def write_dng(path, raw, force=False):
         (50708, 2, 0, 'NIKON Z 6_2 RAW12'),
         (50710, 1, 3, bytes((0, 1, 2))),
         (50711, 3, 1, 1),
-        (50717, 4, 1, 4095),
-        (50721, 10, 9, ((1, 1), (0, 1), (0, 1), (0, 1), (1, 1), (0, 1), (0, 1), (0, 1), (1, 1))),
-        (50778, 3, 1, 21),
+        (50717, 4, 1, white_level),
+        (50721, 10, 9, matrix),
+        (50778, 3, 1, illuminant),
         (50829, 4, 4, (0, 0, height, width)),
         (50830, 4, 2, (4, 4)),
         (50831, 4, 2, (width - 8, height - 8)),
     ]
+    if profile or black_level is not None:
+        black_level = black_level if black_level is not None else profile['black_level']
+        if not 0 <= black_level < white_level:
+            raise ValueError('Black level must be between zero and the white level')
+        entries.append((50714, 4, 1, black_level))
+    if profile:
+        neutral = profile['as_shot_neutral']
+        if len(neutral) != 3:
+            raise ValueError('AsShotNeutral must contain three rational values')
+        entries.append((50728, 5, 3, neutral))
+    entries.sort(key=lambda entry: entry[0])
     prepared = []
     external = bytearray()
     extra_base = 8 + 2 + len(entries) * 12 + 4
@@ -139,21 +155,28 @@ def main():
     parser.add_argument('input', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--color-profile', type=Path, help='JSON with DNG matrix, black level and AsShotNeutral')
+    parser.add_argument('--black-level', type=int, help='override the profile black level in 12-bit codes')
     args = parser.parse_args()
     data = args.input.read_bytes()
     header, frames, sequences = read_z12(data)
+    profile = json.loads(args.color_profile.read_text(encoding='utf-8')) if args.color_profile else None
     output = args.output or args.input.with_suffix('.dng')
     outputs = []
     for index, raw in enumerate(frames):
         path = output if len(frames) == 1 else output.with_name(f'{output.stem}-{index:04d}{output.suffix}')
-        write_dng(path, raw, args.force)
+        write_dng(path, raw, args.force, profile, args.black_level)
         outputs.append(path)
     report = {
         'input': str(args.input), 'input_sha256': hashlib.sha256(data).hexdigest(),
         'frames': len(frames), 'sequences': sequences,
         'width': header[3], 'height': header[4], 'source_bits': 12, 'dng_bits': 16,
         'fps': [header[8], header[9]], 'cfa': 'RGGB',
-        'color_matrix': 'identity (not calibrated)',
+        'color_matrix': profile.get('name', 'custom') if profile else 'identity (not calibrated)',
+        'color_profile': str(args.color_profile) if args.color_profile else None,
+        'color_profile_sha256': hashlib.sha256(args.color_profile.read_bytes()).hexdigest() if args.color_profile else None,
+        'black_level': args.black_level if args.black_level is not None else profile.get('black_level') if profile else None,
+        'as_shot_neutral': profile.get('as_shot_neutral') if profile else None,
         'outputs': [str(path) for path in outputs],
         'output_sha256': [hashlib.sha256(path.read_bytes()).hexdigest() for path in outputs],
     }

@@ -43,6 +43,24 @@ def main():
                         help='research eight frames through a bounded ring and a writer task')
     parser.add_argument('--raw12-dma-stream16', action='store_true',
                         help='research sixteen ring-reused frames with refresh diagnostics')
+    parser.add_argument('--raw12-compress-single', action='store_true',
+                        help='capture one frame, then run the RAW block after recording stops')
+    parser.add_argument('--raw12-compress-crop1080', action='store_true',
+                        help='crop the compressor input to 1920x1080 with Bayer-aligned offsets')
+    parser.add_argument('--raw12-compress-nef-buffer', action='store_true',
+                        help='reuse the original NEF input/output buffers for one compression probe')
+    parser.add_argument('--raw12-compress-nef-static', action='store_true',
+                        help='use the captured original NEF preset as a fallback for the buffer probe')
+    parser.add_argument('--raw12-compress-nef-selftest', action='store_true',
+                        help='compress a synthetic native-geometry 12bit constant frame in the original NEF buffers')
+    parser.add_argument('--raw12-compress-native', action='store_true',
+                        help='submit the job through the stock firmware wrapper at 0x103b79e8 instead of direct register start')
+    parser.add_argument('--raw12-compress-async', action='store_true',
+                        help='post the job to the native NEF task queue at 0x103b7bc0 (Z7II-style async submit) instead of calling the wrapper inline')
+    parser.add_argument('--raw12-video', action='store_true',
+                        help='continuous RAW video: per-frame async NEF encode into a ZRV stream (bring-up MVP)')
+    parser.add_argument('--nef-dump', action='store_true',
+                        help='dump the original NEF job presets and codec tables after a still capture')
     parser.add_argument('--write-bench', action='store_true',
                         help='compare 256 KiB, 1 MiB and 4 MiB writes with volume and cache timing; no RAW capture')
     parser.add_argument('--write-bench-volume', choices=('auto', 'A', 'B'), default='auto',
@@ -51,19 +69,35 @@ def main():
                         help='enable focus diagnostics; implies --portrait')
     parser.add_argument('--output', type=Path, default=Path('artifacts/Z62APP.BIN'),
                         help='module output path (default: %(default)s)')
+    parser.add_argument('--no-loaded-indicator', action='store_true',
+                        help='disable the persistent Custom FW loaded menu item')
     parser.add_argument('--force', action='store_true',
                         help='replace the previous module and configuration manifest')
     args = parser.parse_args()
 
     if not (args.portrait or args.evf or args.movie or args.video_rotation or args.raw12 or
             args.raw12_hook_only or args.raw12_single_frame or args.raw12_single_export or args.raw12_dual_frame or
-            args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.write_bench or args.focus_probe):
+            args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.raw12_compress_single or args.raw12_compress_nef_buffer or args.raw12_compress_nef_static or args.nef_dump or args.write_bench or args.focus_probe or args.raw12_video):
         parser.error('select at least one feature, including the explicitly selected RAW12 research modes')
     if (args.raw12+args.raw12_hook_only+args.raw12_single_frame+args.raw12_single_export+args.raw12_dual_frame+
-        args.raw12_rawout_single+args.raw12_dma_single+args.raw12_dma_dual+args.raw12_dma_burst4+args.raw12_dma_stream8+args.raw12_dma_stream16+args.write_bench)>1:
-        parser.error('the twelve RAW12 research modes are mutually exclusive')
+        args.raw12_rawout_single+args.raw12_dma_single+args.raw12_dma_dual+args.raw12_dma_burst4+args.raw12_dma_stream8+args.raw12_dma_stream16+args.raw12_compress_single+args.nef_dump+args.write_bench+args.raw12_video)>1:
+        parser.error('the RAW12 research modes are mutually exclusive')
     if args.write_bench_volume != 'auto' and not args.write_bench:
         parser.error('--write-bench-volume requires --write-bench')
+    if args.raw12_compress_crop1080 and not args.raw12_compress_single:
+        parser.error('--raw12-compress-crop1080 requires --raw12-compress-single')
+    if args.raw12_compress_nef_buffer and not args.raw12_compress_single:
+        parser.error('--raw12-compress-nef-buffer requires --raw12-compress-single')
+    if args.raw12_compress_nef_static and not args.raw12_compress_nef_buffer:
+        parser.error('--raw12-compress-nef-static requires --raw12-compress-nef-buffer')
+    if args.raw12_compress_nef_selftest and not args.raw12_compress_nef_buffer:
+        parser.error('--raw12-compress-nef-selftest requires --raw12-compress-nef-buffer')
+    if args.raw12_compress_nef_selftest and args.raw12_compress_crop1080:
+        parser.error('--raw12-compress-nef-selftest cannot be combined with --raw12-compress-crop1080')
+    if args.raw12_compress_native and not args.raw12_compress_single:
+        parser.error('--raw12-compress-native requires --raw12-compress-single')
+    if args.raw12_compress_async and not args.raw12_compress_native:
+        parser.error('--raw12-compress-async requires --raw12-compress-native')
 
     portrait = args.portrait or args.evf or args.focus_probe
     configuration = dict(portrait=portrait, evf=args.evf, movie=args.movie,
@@ -73,12 +107,21 @@ def main():
                          raw12_rawout_single=args.raw12_rawout_single, raw12_dma_single=args.raw12_dma_single,
                          raw12_dma_dual=args.raw12_dma_dual, raw12_dma_burst4=args.raw12_dma_burst4,
                          raw12_dma_stream8=args.raw12_dma_stream8, raw12_dma_stream16=args.raw12_dma_stream16,
+                         raw12_compress_single=args.raw12_compress_single,
+                         raw12_compress_crop1080=args.raw12_compress_crop1080,
+                         raw12_compress_nef_buffer=args.raw12_compress_nef_buffer,
+                         raw12_compress_nef_static=args.raw12_compress_nef_static,
+                         raw12_compress_nef_selftest=args.raw12_compress_nef_selftest,
+                         raw12_video=args.raw12_video,
+                         nef_dump=args.nef_dump,
                          write_bench=args.write_bench, write_bench_volume=args.write_bench_volume,
-                         focus_probe=args.focus_probe, histogram=False)
-    raw12_hook = args.raw12_hook_only or args.raw12_single_frame or args.raw12_single_export or args.raw12_dual_frame or args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.write_bench
-    raw12_frame = args.raw12_single_frame or args.raw12_single_export or args.raw12_dual_frame or args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.write_bench
-    raw12_export = args.raw12_single_export or args.raw12_dual_frame or args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.write_bench
+                         focus_probe=args.focus_probe, histogram=False,
+                         loaded_indicator=not args.no_loaded_indicator)
+    raw12_hook = args.raw12_hook_only or args.raw12_single_frame or args.raw12_single_export or args.raw12_dual_frame or args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.raw12_compress_single or args.nef_dump or args.write_bench or args.raw12_video
+    raw12_frame = args.raw12_single_frame or args.raw12_single_export or args.raw12_dual_frame or args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.raw12_compress_single or args.nef_dump or args.write_bench or args.raw12_video
+    raw12_export = args.raw12_single_export or args.raw12_dual_frame or args.raw12_rawout_single or args.raw12_dma_single or args.raw12_dma_dual or args.raw12_dma_burst4 or args.raw12_dma_stream8 or args.raw12_dma_stream16 or args.raw12_compress_single or args.nef_dump or args.write_bench or args.raw12_video
     defines = [f'Z62_WITH_PORTRAIT={int(portrait)}',
+               f'Z62_WITH_LOADED_INDICATOR={int(not args.no_loaded_indicator)}',
                f'Z62_WITH_MOVIE={int(args.movie)}',
                f'Z62_WITH_MOVIE_ROTATION={int(args.video_rotation)}',
                f'Z62_WITH_RAW12={int(args.raw12)}',
@@ -92,6 +135,15 @@ def main():
                f'Z62_RAW12_DMA_BURST4={int(args.raw12_dma_burst4)}',
                f'Z62_RAW12_DMA_STREAM8={int(args.raw12_dma_stream8)}',
                f'Z62_RAW12_DMA_STREAM16={int(args.raw12_dma_stream16)}',
+               f'Z62_RAW12_COMPRESS_SINGLE={int(args.raw12_compress_single)}',
+               f'Z62_RAW12_COMPRESS_CROP1080={int(args.raw12_compress_crop1080)}',
+               f'Z62_RAW12_COMPRESS_NEF_BUFFER={int(args.raw12_compress_nef_buffer)}',
+               f'Z62_RAW12_COMPRESS_NEF_STATIC={int(args.raw12_compress_nef_static)}',
+               f'Z62_RAW12_COMPRESS_NEF_SELFTEST={int(args.raw12_compress_nef_selftest)}',
+               f'Z62_RAW12_COMPRESS_NATIVE={int(args.raw12_compress_native)}',
+               f'Z62_RAW12_COMPRESS_ASYNC={int(args.raw12_compress_async)}',
+               f'Z62_RAW12_VIDEO={int(args.raw12_video)}',
+               f'Z62_NEF_DUMP={int(args.nef_dump)}',
                f'Z62_RAW12_WRITE_BENCH={int(args.write_bench)}',
                f'Z62_RAW12_BENCH_VOLUME={ord(args.write_bench_volume) if args.write_bench_volume != "auto" else 0}',
                f'Z62_EVF_PORTRAIT={int(args.evf)}']

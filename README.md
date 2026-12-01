@@ -10,6 +10,11 @@
 
 ## 稳定功能
 
+### 加载状态提示
+
+- 默认在设定菜单中常驻显示 `Custom FW: loaded`，用于确认自定义模块已加载。
+- 构建时可通过 `--no-loaded-indicator` 关闭；不需要依赖实验文件是否生成来判断加载状态。
+
 ### 竖屏 UI
 
 - 根据机身方向旋转后屏拍摄信息和已适配的菜单。
@@ -73,7 +78,7 @@ macOS 可运行 `shasum -a 256 release/Z6_2_0170_loader.bin` 核对，Linux 使�
 `release/Z62APP.BIN.json` 是电脑端核对功能配置与 SHA-256 的清单，不需要复制到相机。当前模块的 SHA-256 为：
 
 ```text
-a6874523f365133a98ac6c892f9b1f0d9d210e446bbf1490b2af6ba842580d3a
+52260bcd40f7ff1141167c97673702c2556bcf9592f1d4b9db9d35850496fdf7
 ```
 
 ### 停用或恢复

@@ -1,0 +1,25 @@
+{
+  "name": "NIKON Z 6_2 canoe.NEF via LibRaw direct matrix",
+  "source_nef": "other_researches/qemu-expeed/sample_pictures/canoe.NEF",
+  "source_nef_sha256": "90dbc687cfc611dc1991ea948a0b29e53fc77fe145ec24fbd8e4e2d0acac213d",
+  "matrix_derivation": "LibRaw rgb_xyz_matrix used directly after DNG rendering comparison; the inverse variant was rejected",
+  "matrix_note": "Empirical initial profile only. The inverse produced strong magenta. LiveView still needs dark-frame and gray-card validation.",
+  "camera_rgb_to_xyz": [
+    [0.9943, -0.3269, -0.0839],
+    [-0.5323, 1.3269, 0.2259],
+    [-0.1198, 0.2083, 0.7557]
+  ],
+  "color_matrix": [
+    [9943, 10000], [-3269, 10000], [-839, 10000],
+    [-5323, 10000], [13269, 10000], [2259, 10000],
+    [-1198, 10000], [2083, 10000], [7557, 10000]
+  ],
+  "black_level": 63,
+  "nef_black_level_14": 1008,
+  "black_level_note": "14-bit NEF black level shifted to 12 bits; LiveView requires dark-frame verification",
+  "white_level": 4095,
+  "as_shot_neutral": [[128, 221], [1, 1], [128, 171]],
+  "wb_rb_levels": [1.7265625, 1.3359375, 1.0, 1.0],
+  "calibration_illuminant": 21,
+  "cfa": "RGGB"
+}

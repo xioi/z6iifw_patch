@@ -21,6 +21,12 @@
 #ifndef Z62_EVF_PORTRAIT
 #define Z62_EVF_PORTRAIT Z62_WITH_PORTRAIT
 #endif
+#ifndef Z62_WITH_LOADED_INDICATOR
+#define Z62_WITH_LOADED_INDICATOR 1
+#endif
+#ifndef Z62_MENU_EXTRA_ROWS
+#define Z62_MENU_EXTRA_ROWS 3
+#endif
 #if Z62_WITH_MOVIE
 #include "movie_limit.h"
 #endif
@@ -32,6 +38,9 @@
 #endif
 #if Z62_WITH_RAW12_HOOK_ONLY
 #include "raw12_hook_only.h"
+#endif
+#if Z62_WITH_LOADED_INDICATOR
+#include "loaded_indicator.h"
 #endif
 #if Z62_WITH_PORTRAIT
 #include "portrait_menu.c"
@@ -64,6 +73,9 @@ z62_u32 z62_main(const struct z62_api *api)
 #endif
 #if Z62_WITH_MOVIE_ROTATION
     movie_rot_install();
+#endif
+#if Z62_WITH_LOADED_INDICATOR
+    loaded_indicator_install();
 #endif
     return 0;
 }

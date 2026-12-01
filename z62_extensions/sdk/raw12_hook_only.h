@@ -33,6 +33,24 @@
 #ifndef Z62_RAW12_WRITE_BENCH
 #define Z62_RAW12_WRITE_BENCH 0
 #endif
+#ifndef Z62_RAW12_COMPRESS_SINGLE
+#define Z62_RAW12_COMPRESS_SINGLE 0
+#endif
+#ifndef Z62_RAW12_COMPRESS_CROP1080
+#define Z62_RAW12_COMPRESS_CROP1080 0
+#endif
+#ifndef Z62_RAW12_COMPRESS_NEF_BUFFER
+#define Z62_RAW12_COMPRESS_NEF_BUFFER 0
+#endif
+#ifndef Z62_RAW12_COMPRESS_NEF_STATIC
+#define Z62_RAW12_COMPRESS_NEF_STATIC 0
+#endif
+#ifndef Z62_NEF_DUMP
+#define Z62_NEF_DUMP 0
+#endif
+#ifndef Z62_RAW12_VIDEO
+#define Z62_RAW12_VIDEO 0
+#endif
 #if Z62_RAW12_DMA_STREAM16
 static void raw12_probe_event(z62_u32 status);
 #endif
@@ -42,6 +60,35 @@ static void raw12_probe_event(z62_u32 status);
 #define RH_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))
 #define RH_MIPU_SLOT 0xc1801ed4u
 #define RH_MOVIE_ACTIVE 0xc18117a8u
+#define RH_TICK 0x04266008u
+
+#if Z62_RAW12_VIDEO
+static z62_u32 rv_card_write_calls;
+static z62_u32 rv_card_write_bytes;
+static z62_u32 rv_card_write_total_ticks;
+static z62_u32 rv_card_write_max_ticks;
+static z62_u32 rv_card_write_failures;
+static z62_u32 rv_card_clean_total_ticks;
+static z62_u32 rv_card_clean_max_ticks;
+static z62_u32 rv_card_write_buckets[4];
+static z62_u32 rv_write_trace[12][9];
+static z62_u32 rv_write_trace_next;
+static z62_u32 rv_write_trace_count;
+static z62_u32 rv_write_trace_stage;
+static z62_u32 rv_write_trace_ordinal;
+static z62_u32 rv_write_trace_slot;
+static z62_u32 rv_write_trace_offset;
+static z62_u32 rv_file_offset;
+static z62_u32 rv_write_stage_stats[5][8];
+
+static void raw12_write_trace_context(z62_u32 stage,z62_u32 ordinal,z62_u32 slot)
+{
+    rv_write_trace_stage=stage;
+    rv_write_trace_ordinal=ordinal;
+    rv_write_trace_slot=slot;
+    rv_write_trace_offset=rv_file_offset;
+}
+#endif
 
 static z62_u32 raw12_hook_task[8];
 static unsigned char raw12_hook_descriptor[28];
@@ -241,10 +288,57 @@ static z62_u32 raw12_export_write(int file,void *buffer,z62_u32 size)
 #if Z62_RAW12_DMA_STREAM16 || Z62_RAW12_WRITE_BENCH
         limit=262144u;
 #endif
+#if Z62_RAW12_VIDEO
+        limit=1048576u;
+#endif
         if(count>limit) count=limit;
         struct { z62_u32 kind; void *buffer; z62_u32 capacity; } request={1,(unsigned char *)buffer+offset,count};
+#if Z62_RAW12_VIDEO
+        z62_u32 clean_start=RH_WORD(RH_TICK);
+#endif
         RH_CALL(0x1034bdad,void,void *,z62_u32)(request.buffer,count);
+#if Z62_RAW12_VIDEO
+        z62_u32 clean_elapsed=RH_WORD(RH_TICK)-clean_start;
+        z62_u32 write_start=RH_WORD(RH_TICK);
+#endif
         z62_u32 result=RH_CALL(0x105c17e5,z62_u32,int,void *,z62_u32,z62_u32 *)(file,&request,count,&actual);
+#if Z62_RAW12_VIDEO
+        z62_u32 write_elapsed=RH_WORD(RH_TICK)-write_start;
+        z62_u32 trace_index=rv_write_trace_next;
+        rv_write_trace_offset=rv_file_offset;
+        z62_u32 *stage_stats=rv_write_stage_stats[rv_write_trace_stage<=4u ? rv_write_trace_stage : 0u];
+        rv_write_trace[trace_index][0]=rv_write_trace_stage;
+        rv_write_trace[trace_index][1]=rv_write_trace_ordinal;
+        rv_write_trace[trace_index][2]=rv_write_trace_slot;
+        rv_write_trace[trace_index][3]=rv_write_trace_offset;
+        rv_write_trace[trace_index][4]=count;
+        rv_write_trace[trace_index][5]=clean_elapsed;
+        rv_write_trace[trace_index][6]=write_elapsed;
+        rv_write_trace[trace_index][7]=result;
+        rv_write_trace[trace_index][8]=actual;
+        rv_write_trace_next=(trace_index+1u)%12u;
+        if(rv_write_trace_count<12u) ++rv_write_trace_count;
+        ++stage_stats[0];
+        stage_stats[1]+=actual;
+        stage_stats[2]+=clean_elapsed;
+        if(clean_elapsed>stage_stats[3]) stage_stats[3]=clean_elapsed;
+        stage_stats[4]+=write_elapsed;
+        if(write_elapsed>stage_stats[5]) stage_stats[5]=write_elapsed;
+        if(result || actual!=count) ++stage_stats[6];
+        stage_stats[7]=rv_write_trace_offset+actual;
+        rv_file_offset+=actual;
+        ++rv_card_write_calls;
+        rv_card_write_bytes+=actual;
+        rv_card_clean_total_ticks+=clean_elapsed;
+        if(clean_elapsed>rv_card_clean_max_ticks) rv_card_clean_max_ticks=clean_elapsed;
+        rv_card_write_total_ticks+=write_elapsed;
+        if(write_elapsed>rv_card_write_max_ticks) rv_card_write_max_ticks=write_elapsed;
+        if(write_elapsed<24000u) ++rv_card_write_buckets[0];
+        else if(write_elapsed<240000u) ++rv_card_write_buckets[1];
+        else if(write_elapsed<2400000u) ++rv_card_write_buckets[2];
+        else ++rv_card_write_buckets[3];
+        if(result || actual!=count) ++rv_card_write_failures;
+#endif
         if(result || actual!=count) return result ? result : 1;
         offset+=count;
     }
@@ -687,9 +781,23 @@ static void raw12_rawout_step(void)
 #include "raw12_dma_burst4.h"
 #include "raw12_dma_stream8.h"
 #include "raw12_write_bench.h"
+#include "nef_dump.h"
+#include "raw12_compress.h"
+#include "raw12_video.h"
 
 static void raw12_single_step(void)
 {
+#if Z62_RAW12_VIDEO
+    rv_step();
+    return;
+#endif
+#if Z62_RAW12_COMPRESS_NEF_BUFFER
+    raw12_compress_capture_preset();
+#endif
+#if Z62_NEF_DUMP
+    nef_dump_step();
+    return;
+#endif
 #if Z62_RAW12_WRITE_BENCH
     raw12_write_bench_step();
     return;
@@ -719,7 +827,17 @@ static void raw12_single_step(void)
         return;
     }
     if(RH_BYTE(RH_MOVIE_ACTIVE)!=1) {
-#if Z62_RAW12_SINGLE_EXPORT
+#if Z62_RAW12_COMPRESS_SINGLE
+        if(raw12_single_seen_recording && !raw12_single_status_written) {
+            if(++raw12_single_export_wait<200) return;
+            if(raw12_single_buffer && raw12_single_state==2 && !raw12_single_export_attempted) {
+                raw12_single_export_attempted=1;
+                raw12_compress_execute_and_export();
+            }
+            raw12_single_status_result=raw12_write_status();
+            raw12_single_status_written=1;
+        }
+#elif Z62_RAW12_SINGLE_EXPORT
         if(raw12_single_seen_recording && !raw12_single_status_written) {
             if(++raw12_single_export_wait<200) return;
             if(raw12_single_buffer && raw12_single_state==2 && !raw12_single_export_attempted) {
@@ -757,6 +875,14 @@ static void raw12_single_step(void)
             return;
         }
         raw12_single_buffer=(unsigned char *)(((z62_u32)raw12_single_allocation+63u)&~63u);
+#if Z62_RAW12_COMPRESS_SINGLE
+        raw12_dual_error=raw12_compress_allocate();
+        if(raw12_dual_error) {
+            raw12_single_state=4;
+            ++raw12_single_rejected;
+            return;
+        }
+#endif
         raw12_single_sequence=raw12_hook_frames;
         raw12_single_state=1;
         return;
@@ -825,6 +951,15 @@ static z62_u32 raw12_hook_only_install(void)
     RH_CALL(0x103debc7,int,void *,void (*)(void *),void *)(raw12_stream_task,raw12_stream_writer,raw12_stream_descriptor);
     if((int)raw12_stream_task[0]<=0) return 3;
     if(RH_CALL(0x1035c987,int,void *)(raw12_stream_task)) return 4;
+#endif
+#if Z62_RAW12_VIDEO
+    for(z62_u32 i=0;i<28;++i) rv_card_descriptor[i]=original[i];
+    rv_card_descriptor[0]=1;
+    *(z62_u32 *)(rv_card_descriptor+8)=8192;
+    *(unsigned short *)(rv_card_descriptor+26)=0;
+    RH_CALL(0x103debc7,int,void *,void (*)(void *),void *)(rv_card_task,rv_card_writer,rv_card_descriptor);
+    if((int)rv_card_task[0]<=0) return 5;
+    if(RH_CALL(0x1035c987,int,void *)(rv_card_task)) return 6;
 #endif
     if(RH_CALL(0x1035c987,int,void *)(raw12_hook_task)) return 2;
     return 0;

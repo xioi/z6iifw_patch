@@ -72,6 +72,11 @@ llvm-nm --version
 | `--evf` | 实验性 EVF 竖屏拍摄信息 | 自动启用 `--portrait` |
 | `--movie` | 实验性普通录像时长扩展 | 无，可独立构建 |
 | `--video-rotation` | 普通内录 MOV/MP4 开档锁姿并写入视频轨方向矩阵 | 无，可独立构建 |
+| `--raw12-compress-single` | 停止录像后通过 RAW block 压缩一帧，导出源 Z12、Nikon F0 码流和状态 | 与其他 RAW12 研究模式互斥；QEMU 独立逐样本验证已通过，真机原尺寸首轮未返回长度 |
+| `--raw12-compress-crop1080` | 压缩输入居中裁剪为 1920×1080，保留全帧 Z12，并导出四阶段 `C12D` 寄存器快照 | 只能与 `--raw12-compress-single` 一起使用；QEMU 已通过，真机对齐后仍返回硬件错误 |
+| `--raw12-compress-nef-buffer` | 保存并复用原厂 NEF 输入/输出缓冲执行单帧压缩 | 需先拍 12bit 压缩 NEF 建立有效缓冲；原生 12bit 作业已通过 QEMU 逐样本验证，真机尚未成功；`--raw12-compress-nef-static` 提供已捕获预设回退 |
+| `--raw12-compress-nef-selftest` | 在原厂缓冲中构造 6064×4040、全为 512 的 12bit 输入并压缩 | 需要 `--raw12-compress-nef-buffer`，与 1080p 裁剪互斥；仅用于隔离硬件路径，不是真实 RAW 录像；QEMU 已逐样本验证 |
+| `--nef-dump` | 正常拍摄 NEF 后导出原厂预设、码表、LUT、完成状态、寄存器及完整封装上下文候选 | 只读诊断，不启动自定义压缩；等待上限 600 秒；上下文扫描尚待真机验收 |
 | `--write-bench` | 分别以 256 KiB、1 MiB、4 MiB 写调用测试 64 MiB，缓存维护固定为 256 KiB | 无；QEMU 三份内容已逐字节校验；不采集 RAW；真机待验证 |
 | `--write-bench-volume {auto,A,B}` | 限制基准输出卷；`auto` 依次尝试 B、A，日志记录实际卷 | 只能与 `--write-bench` 一起使用，默认 `auto` |
 | `--focus-probe` | 对焦属性和原生绘制诊断，生成 `FOCUSPROP.BIN` | 自动启用 `--portrait` |
@@ -82,6 +87,7 @@ llvm-nm --version
 | `--raw12-dma-burst4` | 四个独立缓冲连续捕获四帧，停止后一起导出 | 无；真机采集/导出通过，末两帧重复；已排除 `0x1002` 替代事件并恢复 `0x1000` |
 | `--raw12-dma-stream8` | 8 个独立槽位和独立写入任务，有限 8 帧连续写入 | 无；QEMU 及真机 1080p30 已通过；不包含无限连续录像 |
 | `--raw12-dma-stream16` | 8 槽分两批写入 16 帧，保留真实事件缺口和刷新日志 | 无；SD/CFexpress B 真机写出与 DNG 通过，但有 20–22 个通知缺口及重复源帧；连续 30fps 未实现 |
+| `--no-loaded-indicator` | 关闭默认常驻的 `Custom FW: loaded` 设定菜单项 | 默认开启，适用于所有模块组合 |
 | `--output PATH` | 指定模块输出路径 | 默认 `artifacts/Z62APP.BIN` |
 | `--force` | 替换旧模块及其配置清单 | 切换配置时显式指定 |
 
