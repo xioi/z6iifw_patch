@@ -40,7 +40,8 @@ ffprobe -v error -select_streams v:0 \
 | 仿 N-Log 8bit Picture Control | `NLOG8 v01/v02` 使用官方正向曲线的 256 项 LUT 近似，已完成同场景真机比较 | 不是原厂 N-Log ISP，也不提供机内 10bit；[说明](nlog8-picture-control.md) |
 | RAW12 单帧与有限连拍 | CPU 单帧、XDMAC＋CPU 单帧、DMA 双帧、8 帧有限写入均有真机结果；SD 与 CFexpress B 均写出分批 16 帧并导出有效 DNG | 连续 30fps 未实现；16 帧有 20–22 个通知缺口和重复源帧；DNG 色彩矩阵未校准 |
 | 写卡性能 | 旧基准的 SD / CFexpress B 数据阶段为 36.315 / 16.088 MB/s；三档分组写基准已通过 QEMU 逐字节校验 | 真机分组写、缓存与文件调用耗时尚待对照，不能由卡标称速度推断持续带宽 |
-| Magic Lantern 架构对照 | 已核实双源缓冲、帧槽状态、DMA、连续帧组写入和真实写速估算等机制 | 佳能无损压缩依赖原厂硬件 JPEG/RAW 路径，不能直接照搬地址；尼康等价可复用路径尚未确认 |
+| Magic Lantern 架构对照 | 已核实双源缓冲、帧槽状态、DMA、连续帧组写入和真实写速估算等机制 | 佳能无损压缩依赖原厂硬件 JPEG/RAW 路径，不能直接照搬地址或码流标记 |
+| 尼康原厂 RAW 无损压缩 | 原厂 RAW block、真实 12bit NEF 作业和长度链已定位；参照 Z7II movie_raw 定位原厂完整封装 `0x103b79e8` 与异步入队封装 `0x103b7bc0`；**真机单帧 NEF 压缩已验收（`artifacts/camera-nef-pass/`），连续 RAW 视频亦已真机打通（22 帧 ZRV 全部解码成功，证据 `artifacts/camera-video-pass/`）；已定位原厂 raster DMA（`0x1038c384`）并实现 DMA 采集＋样本校验防撕裂** | 直启路径真机多轮未成功；async 真机已打通，QEMU 无法验收原生路径；DMA 采集版待真机验证采集率与撕裂消除，多任务流水线与色彩校准待做；详见[研究笔记](research-notes.md) |
 | PTP 与固件研究 | 保留 PTP、固件解密、K8 恢复和 QEMU 研究的详细过程 | 不作为终端安装依赖；[研究笔记](research-notes.md) 与[第三方仓库说明](third-party-repos.md) |
 
 ## 构建与验证

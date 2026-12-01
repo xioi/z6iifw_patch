@@ -518,6 +518,394 @@ Z12 的 16 条帧记录和全部载荷长度均正确，但**只有 10 份不同
 
 以当前 2022×1138、pitch 3040 的 3,459,520 字节帧计算，29.97fps 需要约 103.682 MB/s；独立基准的理论上限分别只有 SD **10.497fps**、CFexpress B **4.649fps**，还未计编码、复制和文件开销。SD 若留 5% 余量也只有约 9.97fps，不能把 10fps 当作已经保证的全幅连续规格。后续应先测真实写路径，再显式选择降帧采样或裁切；Z12 帧序号和缺口必须保留，不把主动降帧伪装成 30fps。
 
+### 尼康原厂内存 RAW 无损压缩路径
+
+对 Z6II C 1.70 原厂主模块 `artifacts/eg1850_mas_01700_stock.bin`（SHA-256 `bb83613121f843d65101da936d942acdc513d86dbd3abc26259d0d870d03f5d4`）重新做局部反汇编后，**已经找到候选硬件路径及完整的长度返回链，不再只是“照片 NEF 支持压缩”的间接证据。** 尚未验证它能否直接接受当前 LiveView 帧、能否与 H.264 同时运行，也未编写或上机调用模块。
+
+搜索中排除了几条误导路径：`NEF PROCESSING` 只是润饰菜单文本；`EncodeParamKey/EncodeContextKey` 属于 H.264；旧 Nikon 模拟器只实现普通 JPEG 解码；`0x40030000` 的字节命中来自 PNG 等数据，不是本机 JPEG 驱动；`JPEG_CODEC/JPEG_ENC` 的 IRQ 为 `0x69/0x6a`，`RAWRS` 为 `0x7a`，均不是本次命中的 RAW block。目标硬件是 **Expeed 6 RAW block，MMIO `0x20204000`，GIC IRQ 121（`0x79`）**。本地 `other_researches/qemu-expeed/qemu/expeed6_raw.c` 和 `nef_model.c` 也建模了同一硬件，但模型与原厂代码仍有下述差异，不能替代静态核对。
+
+原厂函数与调用语义：
+
+| 地址 | 已核实的语义 |
+| --- | --- |
+| `0x103b260e` | 通用作业配置函数；`r0` 为驱动上下文，`r1` 为 0x48 字节作业结构。写宽高、码表、输出上限、源/目的内存地址和行距 |
+| `0x103b7974` | 原厂高层组合作业；从三种预设中选择，调用 `0x103b260e`、设置中断掩码并预备作业。其 `r1` 不是任意作业结构指针，不能直接错当成通用压缩 API |
+| `0x103b25f0` | 清除三个保存的状态字，并置位 `0x20204008.bit0` |
+| `0x103b7734` | 等待资源/事件并启动作业；上层传入 3000 ms 等待值，负责错误/完成回调 |
+| `0x103b286e` | 强制 `0x20204044.bit16=1`，随后写 `0x20204014=1` |
+| `0x103b2424` | RAW block ISR；保存 `0x20204194/0x20204198/0x2020419c`，执行完成回调。另有 `0x103b24a0` 以 `r0=0x79` 尾调用中断消息分发 |
+| `0x103b28c0`、`0x103b7d3a` | 把三个保存的状态字复制给调用者；分别对应 `0x20204194/98/9c`，当前原厂及自定义作业的**第三个字 `0x2020419c` 是压缩输出长度** |
+| `0x103b2556`、`0x103b25b2` | 作业前后取得/释放共享处理资源及时钟；连续或与录像并行时不可跳过资源合同 |
+
+`0x103b260e` 的 0x48 字节作业布局如下。未标为地址的字段是配置值；所有指针均为 32 位内存地址：
+
+| 偏移 | 含义及硬件去向 |
+| --- | --- |
+| `+0x00..+0x05` | 六个控制字节，写 `0x20204040/44/48` 及 `0x202041a0` 的相应位域；不能猜测为独立的 bit-depth 参数 |
+| `+0x06/+0x08` | 宽/高，各 16 位，写 `0x2020404c/50`，硬件掩码为 15 位 |
+| `+0x0a` | 附加模式字节，写 `0x20204048` 低两位 |
+| `+0x0c` | 可选 256 项 14bit LUT，写 `0x20204200` 起，两项打包为一个 32 位字 |
+| `+0x10/+0x14` | 额外配置及初始预测值，写 `0x20204054/58` |
+| `+0x18/+0x1c` | 第一组 15 项 Huffman code/length 表，写 `0x2020405c/98` 起，每项步长 4 |
+| `+0x20` | 输出容量/上限，写 `0x202040d4`，掩码 `0x1fffffff` |
+| `+0x24/+0x28/+0x2c` | 第二组 code、第二组 length 和一组 13 项附加 length 表 |
+| `+0x30..+0x34` | 其余控制值，写 `0x20204184/88/8c/90` |
+| `+0x38/+0x3c` | **输入 RAW 地址**写 `0x20204400`，**输入行距**写 `0x20204404` |
+| `+0x40/+0x44` | **输出码流地址**写 `0x20204420`，**输出行距**写 `0x20204424`；行距字段均为 16 位 |
+
+三种原厂预设不能混淆：`0x103b784a` 构造 `job[4]=0` 的压缩作业，`0x103b77ea` 构造 `job[4]=2` 的 RAW 复制，`0x103b78de` 构造 `job[4]=1` 的另一条处理路径。QEMU 模型实现 mode 0 压缩和 mode 2 复制，mode 1 明确未建模。目标是 mode 0，不是把输入原样复制到输出。
+
+模型接受 12bit 和 14bit packed 输入，要求偶数宽、宽高不超过 16384、行距足以容纳样本；它按 `spitch * 8 / width < 14` 选择 12bit。当前 **2022×1138、pitch 3040** 满足这些模型约束，源帧为 3,459,520 字节，模型默认输出上限为 `2022×1138×2 = 4,602,072` 字节。这里只证明几何可交给模型，**不证明真机一定接受该尺寸，也不证明照片编码器能与 LiveView/H.264 共享硬件。**
+
+模型输出是 Nikon 差分/Huffman RAW 码流，不生成普通 JPEG 的 SOI/SOF3 头；真实 NEF 的 RAW strip 也同样不是 `FF D8` 开头。因此不能照搬魔灯的 `0xC4FFD8FF` 检查。验收必须记录 `0x2020419c` 的非零合理长度、检查输出上限不被越过，再用独立 Nikon F0 解码器逐样本对比原始帧。压缩率和连续吞吐目前没有实测依据。
+
+原厂与模型存在两处必须协调的寄存器差异：原厂先置位 `0x20204008`，后再写 `0x20204014`，模型只在 `+0x08` 触发整个作业；原厂在 `0x20204044` 设置无损位，模型却检查 `0x20204040.bit16`。下一步应先在 QEMU 记录原厂两段启动序列并修正/解释模型差异，再用单个已知 LiveView 帧跑 mode 0，独立解码并逐样本验证。通过后才评估 H.264 资源冲突和连续帧吞吐；在这些检查之前不盲调真机。
+
+复现静态检查可使用 `tools/RawPathResearch.java` 只读打开现有 Ghidra 工程，例如：
+
+```sh
+JAVA_HOME=/opt/homebrew/opt/openjdk GHIDRA_JAVA_HOME=/opt/homebrew/opt/openjdk \
+  /opt/homebrew/Cellar/ghidra/12.2/libexec/support/analyzeHeadless \
+  /Users/floweylyu/Projects/nikon-fw-key-tool/ghidra_proj nikon_fw_mixed \
+  -process '3_eg1850_mas_01700.raw' -noanalysis -readOnly \
+  -scriptPath /Users/floweylyu/Projects/z62fw_patch/tools \
+  -postScript RawPathResearch.java \
+  0x103b260e 0x103b2424 0x103b7974 0x103b7734 0x103b7d3a
+```
+
+Ghidra 工程的部分交叉引用不完整，例如 `0x103a2922` 的直接 Thumb `BL` 在二进制中有 67 处，而工程只识别 4 处；另外 `0x103b24a0` 使用 `B.W` 尾调用，搜索时不能只匹配 `BL`。本次结论以原厂字节、局部 Capstone 反汇编和 Ghidra 反编译交叉核对为准，没有采用 DeepSeek 的旧反编译目录。
+
+### RAW 单帧压缩模型与完整调用链验收
+
+在原厂静态合同之后，已新增实验构建 `--raw12-compress-single`。模块在普通录像中只复制一帧，**停止录像后**分配连续输出缓冲，写入 mode 0 作业，再导出源 Z12、压缩码流和 128 字节状态文件。输出 pitch 为 `width×2`，容量为 `width×height×2`，初始预测值为 2048，使用标准 Nikon F0 码表。该模式不包含连续采集，也不与 H.264 同时启动压缩。
+
+**完整管理链的 QEMU 验收已通过。** 模块 `artifacts/Z62APP-compress-managed.BIN` 为 4,736 字节，SHA-256 `59a4c301b51a241deedfd799a907c86418d5d8a98d9fb9038f29e5240674f5a7`。调用顺序为 `0x103b2557` 取得资源、`0x103b260f` 配置、`0x103b2869` 设置控制、`0x103b25f1` 预备、`0x103b286f` 启动、轮询 `0x103b28c1` 取状态、`0x103b25b3` 释放资源。`0x103b7735` 的任务消息握手曾停在阶段 6，因此候选没有复制不完整的消息对象，而是使用上述资源锁＋直接启动方式；所有 Thumb 入口均带 bit0。
+
+本轮 QEMU 同时设置：
+
+```sh
+EXPEED_NEF_ALLOW_RTOS=1
+EXPEED_NEF_TWO_STAGE=1
+```
+
+前者只允许本次 NEF 作业写固件分配器提供的 RTOS 连续缓冲，后者把模型启动改到原厂的 `0x20204014`，无损位改查 `0x20204044.bit16`。默认模型行为未改变。输出文件为 `RAWC002.BIN`、`RAW12003.Z12`、`C12S003.BIN`，源序号 3052、源地址 `0x82c00000`；`C12S003` 为 `error=0`、`wait_result=1`、`stage=9`、宽 2022、高 1138、pitch 3040、输出容量 4,602,072、长度 2,281,388、状态三字数 `0/2281388/0`、ticks 83,833、尾部守卫 `0xa5c12a5a`。
+
+`tools/verify_raw_compress.py` 使用独立标量 Nikon F0 解码器，不调用 QEMU 编码函数。验收结果为 **2,301,036 个样本全部逐值一致**，消耗 18,251,104 bit，末尾 5 个零填充位正确。`RAWC002.BIN` 为 2,281,388 字节，SHA-256 `dcee04da0611830940a260c69a272d591c83957707544170069d027910c3e2e9`，与另一套 Python 独立编码器输出逐字节一致；是源 Z12 载荷的 **65.945%**、理想 packed 12bit 的 **66.097%**，占分配容量的 **49.573%**。验证 JSON 为 `out/raw_compress_direct_known/verification-managed-pass.json`。
+
+此前的低层直启版本也独立通过，结果为 `RAWC001.BIN`、`RAW12002.Z12`、`C12S002.BIN`，源序号 3938、源地址 `0x8448dc00`，压缩流 SHA-256 相同，ticks 92,618。对应 `DSC_0011.MOV` 为 21,200,841 字节、2.88 秒、H.264 1920×1080、25fps、yuv420p，FFmpeg 完整解码通过。这里的 ticks 只描述模拟环境，**1.75–1.93 ms 和由其换算的几百 fps 不得外推为真机吞吐。**
+
+必须保留的失败与排错记录：
+
+- 最初把 `0x103b260e` 等反汇编地址直接作为函数指针，调用进入错误 ARM 状态；改为 `0x103b260f` 等 Thumb 地址后才实际执行。原厂等待和资源函数的地址同样必须带 bit0。
+- 模型一度返回正确长度，却拒绝写 `0xc3087c40`，因为 `expeed6_dma_guard_ok` 拦截 RTOS 区。文件虽为 2,281,388 字节，内容却是分配器残留，首个样本即不匹配。这证明**长度和文件大小都不能替代独立解码**。实验开关只用于明确授权分配器已交付的连续缓冲。
+- 临时 `0xd0000000` 输出区能被模型写入，但没有所有权，后续出现整段零值及其他内容，守卫也变为 `0x80808080`，该方案已放弃。最终恢复为分配器提供的连续内存，并在压缩前重设守卫、立即导出码流。
+- 新建空卡在两次启动中均未出现 `MOVIE_ACTIVE` 或帧通知，未用于评价压缩。有效结果来自此前已成功录制/导出的虚拟卡副本；使用前清理旧研究文件，并核对 loader 状态 11、模块结果 0、实际 `MOVIE_ACTIVE=1` 和递增帧通知。
+- 验证器先用旧 Z12 和另一套 Python F0 编码器自检，2,301,036 个样本全部一致，避免把验证器自身错误误判为硬件错误。
+
+复现构建与检查：
+
+```sh
+python3 z62_extensions/tools/build.py --raw12-compress-single \
+  --output artifacts/Z62APP-compress-managed.BIN --force
+
+EXPEED_NEF_ALLOW_RTOS=1 EXPEED_NEF_TWO_STAGE=1 \
+OUT=/Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_direct_known \
+MODULE=/Users/floweylyu/Projects/z62fw_patch/artifacts/Z62APP-compress-managed.BIN \
+HMP_PORT=4446 VNC_DISPLAY=:4 \
+bash /Users/floweylyu/Projects/z62fw_patch/tools/run_raw_compress_qemu.sh
+
+/Users/floweylyu/Projects/nikon-fw-key-tool/.venv/bin/python \
+  /Users/floweylyu/Projects/z62fw_patch/tools/verify_raw_compress.py \
+  --status /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_direct_known/C12S003.BIN \
+  --stream /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_direct_known/RAWC002.BIN \
+  --z12 /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_direct_known/RAW12003.Z12 \
+  --output /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_direct_known/verification-managed-pass.json
+```
+
+按本样本比例，29.97fps 的输出约为 **68.373 MB/s**，仍高于此前 SD 36.315 MB/s 和 CFexpress B 16.088 MB/s 的实测写路径；理想化上限约为 15.918fps 和 7.052fps，且未计复制、编码、封装及场景变化。**这只证明 QEMU 中单帧无损压缩可行，不证明真机兼容性、连续录像或该压缩率在所有画面下成立。真机单帧尚未执行，不能进入稳定发布。**
+
+### 真机首次单帧失败与 1080p 裁剪诊断
+
+真机首次运行 `59a4c301b51a241deedfd799a907c86418d5d8a98d9fb9038f29e5240674f5a7` 后，用户取回 `C12S000.BIN`、`R12S000.BIN` 和 `RAW12000.Z12`。采集状态为 `state=2`、`captured=1`、`exported=1`、无撕裂，源序号 125、源地址 `0x85d1b800`，Z12 为 3,459,600 字节且实际画面有效。**但压缩没有成功：** `C12S` 为 `error=0x3102`、`wait_result=0`、`length=0`、`stage=9`，三个保存的状态字均为 0，没有生成 RAWC。尾部守卫仍为 `0xa5c12a5a`，耗时字段 `0x12f70acf`，约 6.629 秒。该结果只能说明原尺寸真机单帧未启动或未返回完成长度，不能归因于写卡带宽，更不能写成“真机压缩已通过”。
+
+随后新增 `--raw12-compress-crop1080`：源 Z12 仍保留完整 2022×1138 帧，压缩输入改为居中 1920×1080，偏移 `(50,28)` 以保持 Bayer 相位，输入指针为 `source+28×3040+75`，源 pitch 仍为 3040，输出 pitch 为 3840、容量为 4,147,200 字节。`C12S` 版本升级为 2，`data[4]/data[25]` 分别保存 crop_x/crop_y；版本 1 仍按无裁剪处理。新增 `C12D*.BIN`（2,344 字节），包含 16 字节头、四组各 138 字的 MMIO 快照和 0x48 字节作业结构，快照点依次为配置后、预备后、启动后和等待后。
+
+裁剪诊断模块 `artifacts/Z62APP-compress-crop1080.BIN` 为 5,312 字节，SHA-256 `5d1ae49dcc0d6a79d44b3314ade78035b6533779bfa5ac804660d7d70abe58d8`。QEMU 输出 `RAWC003.BIN` 为 2,055,505 字节，SHA-256 `215df5524cd8876bac9f7eeb35c808d08c99aff0979f0172b96e2f3c6df03d97`；`C12S004` 为版本 2、无错误、等待结果 1、长度一致、守卫完整，`C12D005` 确认宽度 1920、高度 1080、源指针与裁剪公式一致、`+0x08` 和 `+0x14` 均置位。独立解码 **2,073,600 个样本全部一致**，消耗 16,444,040 bit，末尾 7 个零填充位正确。容量使用约 49.564%，输出为原始全帧 Z12 的 59.416%、裁剪后理想 packed 12bit 的 66.085%。验证 JSON 为 `out/raw_compress_direct_known/verification-crop1080-pass.json`。
+
+**真机裁剪复测尚未执行。** 下一轮需要同时取回 `C12S`、`C12D`、可能存在的 `RAWC`、`R12S`、`RAW12` 和同次 MOV；只有 `C12S` 错误为 0、长度非零且未越界、独立逐样本解码一致，才可接受真机压缩成功。若再次失败，四组寄存器快照用于区分参数、启动和完成状态问题，不重复猜测。
+
+### 真机裁剪错误与输入地址对齐
+
+真机运行第一版 `5d1ae49dcc0d6a79d44b3314ade78035b6533779bfa5ac804660d7d70abe58d8` 裁剪模块后，仍未生成 RAWC：`C12S` 为 `error=0x3102`、`length=0`。但这次 `C12D001.BIN` 明确显示硬件已读取输入并报告错误：预备后 `0x20204008=1`，启动后 `0x2020402c=0x02020000`、`0x2020419c=0x2420`，`0x20204044.bit16=1`，输出长度仍为 0。输入几何、码表、源/目的地址均写入寄存器，`0x20204408` 还随处理推进，因此不能再简单解释为“函数未执行”。
+
+快照同时发现裁剪输入地址为 **`0xc2d198cb`，未按 16/32 字节对齐**。这是上一版 `(50,28)` 偏移造成的：`28×3040+50×12/8=85195`，不是 16 的倍数。输出地址、1920 宽度和行距均对齐。将偏移改为 `(64,28)` 后，输入偏移为 `28×3040+64×12/8=85216`，输入地址变为 32 字节对齐且 Bayer 相位不变。模块还新增输入 32 字节和输出 64 字节地址检查，分别返回 `0x3004/0x3005`，不再把未对齐输入交给硬件。硬件状态 `0x02020000/0x2420` 的确切公开含义尚未找到，因此“输入未对齐导致错误”仍需真机复测确认，不能直接当作已证明根因。
+
+对齐版模块 SHA-256 为 `bb50918717eb45bdc263de7a778e2b85b014a08bebc41106619b60d936eb7451`。QEMU 输出 `RAWC004.BIN` 为 2,055,624 字节，SHA-256 `416e544b4ea23ca052945606ec43ca37a6e2cfc068d65c34d2301962e9d7a8a4`；`C12S005` 为 `crop_x=64`、`crop_y=28`、无错误、等待结果 1、长度一致、守卫完整。独立解码 **2,073,600 个样本全部一致**，消耗 16,444,992 bit，无额外非零填充。验证 JSON 为 `out/raw_compress_direct_known/verification-crop1080-aligned-pass.json`。**真机对齐复测仍待进行。**
+
+### 对齐对照与原厂 NEF 模板抓取
+
+真机 32 字节对齐版本 `bb50918717eb45bdc263de7a778e2b85b014a08bebc41106619b60d936eb7451` 仍未生成 RAWC。`C12S` 为 `error=0x3102`、`length=0`，`C12D001` 再次显示 `0x2020402c=0x02020000`，启动后 `0x2020419c=0x2400`，输入地址已验证为 32 字节对齐。由此可见，**输入未对齐不是唯一根因，继续只改偏移没有依据。** 当前更可能涉及作业格式、位深或码表合同，但硬件状态的具体含义仍未确定。
+
+新增 `--nef-dump` 只读诊断模式，不启动自定义压缩。用户正常拍摄 NEF 后，模块检测原厂三个预设指针，并导出 `NEFDxxx.BIN`：头部和全局状态、三个 0x54 字节预设、六组 15 项码表、两组 256 项 LUT、0x200 字节 MMIO 和 0x28 字节输入/输出寄存器。若 120 秒内没有初始化，文件状态为 2，明确标记超时而不是成功。下一步先按真实 NEF 模板修正探针，再讨论新的真机测试。
+
+### 原厂 NEF 模板修正长度与作业参数
+
+真机 `NEFD000.BIN`（`state=1`）捕获到了真实 NEF 作业。高层 0x54 字节预设包含 `preset[0]=1`、`preset[2]=1`、全幅宽度 `0x17b0`、`+0x10=0x11`、`+0x34=0x0a` 和 `+0x38=0xb7`；这些字段当时被误写成底层 0x48 字节作业的 `job[4]/job[5]/job[0x31]/job[0x32]`，后文已按 `0x103b784a` 的实际转换关系纠正。Huffman code/length 与探针一致，输出 pitch 与输入 pitch 相同。完整照片几何为 6064×4040、pitch 10624、输出上限 42,920,960 字节。最关键的差异是：**原厂非零结果出现在 `0x2020419c`，而不是 `0x20204198`。** 因此此前 `0x2400/0x2420` 不应直接称为错误码，可能是输出或部分输出长度，必须导出后由独立解码判断。
+
+按此模板修改为 `C12S` 版本 3，长度取第三个状态字，容量改为 `output_pitch×height`，并同步修正 QEMU 模型的长度寄存器。新模块 `artifacts/Z62APP-compress-crop1080.BIN` 为 5,312 字节，SHA-256 `b5c95f22140d04b9d812125167e35e58e5f1e2cbe22763a6185cec8a2e26848d`。QEMU 的 `C12S006` 为 `wait_result=1`、`stage=9`、状态三字数 `0/0/2055624`、容量 3,283,200、守卫完整。`RAWC005.BIN` 为 2,055,624 字节，SHA-256 `416e544b4ea23ca052945606ec43ca37a6e2cfc068d65c34d2301962e9d7a8a4`；独立解码 **2,073,600 个样本全部一致**，消耗 16,444,992 bit，验证 JSON 为 `out/raw_compress_direct_known/verification-template-pass.json`。
+
+`NEFD` 诊断模块还加入常驻菜单提示：`NEF dump: loaded`、`take NEF`、`writing`、`saved`、`timeout` 和 `write error`，便于区分未加载、等待原厂作业、写出和超时。修正版诊断模块 SHA-256 为 `de5aa02930c9a6cab394169a4a55d501b76b8edcaf7a6c5a616770b2fcb791e5`。
+
+**模板修正版的真机输出仍未验证。** 下一轮需要取回 `C12S/C12D/RAWC/R12S/RAW12`，只有长度非零、容量正确且独立逐样本解码一致，才能确认此前硬件结果是否可用。
+
+### 原厂高位缓冲复用验证
+
+为区分 RTOS 地址与原厂图像缓冲地址，新增 `--raw12-compress-nef-buffer`：检测到 NEF 作业时保存原厂预设，随后将捕获的 LiveView 帧复制到原厂输入缓冲，再在原厂输出缓冲中生成码流。`--raw12-compress-nef-static` 只把 `NEFD` 中已验证的预设作为回退，实时检测到的新预设优先。用户已明确允许这项可能影响预览的复用测试，不修改相机设置。
+
+测试中发现原厂会清零预设指针，因此必须先保存副本；不能等录像停止后再读取。另修正了内置数组的一项 32 位偏移，避免把 pitch `0x2980` 误当地址。最终候选 `artifacts/Z62APP-compress-nef-buffer.BIN` 为 5,440 字节，SHA-256 `a0843d1c0b92ba80fe7427adf8f05250c79839c45ac7ef15ca413714028ca512`，输入使用 `0xec14f800`，输出使用 `0xe7bf1000`，其余仍采用原厂 mode 0 参数和第三个状态字。
+
+QEMU 的 `RAWC006.BIN` 为 2,055,624 字节，SHA-256 `416e544b4ea23ca052945606ec43ca37a6e2cfc068d65c34d2301962e9d7a8a4`；`C12S007` 为 `wait_result=1`、状态三字数 `0/0/2055624`、容量 3,283,200、守卫完整。独立解码 **2,073,600 个样本全部一致**，验证 JSON 为 `out/raw_compress_direct_known/verification-nef-buffer-pass.json`。
+
+**这只证明高位缓冲复用路径在 QEMU 中可行，尚未证明高位地址是真机的必要条件。** 真机复测前应先拍一张 NEF 建立有效缓冲，再短录并取回 `C12S/C12D/RAWC/R12S/RAW12` 和同次 MOV；只有长度非零且独立逐样本解码一致，才确认该地址合同成立。
+
+### 默认加载标志与 12bit NEF 模板对照
+
+新增默认启用的 `Z62_WITH_LOADED_INDICATOR=1`，所有构建组合均在设定菜单中常驻显示 `Custom FW: loaded`；`--no-loaded-indicator` 可关闭。初版在 `z62_main` 开头创建任务导致 loader 未就绪，改为其他模块初始化完成后启动，并允许安装失败时由任务继续重试。QEMU 已确认 loader 状态 11、模块结果 0、安装标志 1，标签指针实际读出 `Custom FW: loaded`。release 模块 SHA-256 更新为 `52260bcd40f7ff1141167c97673702c2556bcf9592f1d4b9db9d35850496fdf7`。
+
+原厂高位缓冲复测仍未成功：`C12S` 为 `error=0x3102`、`length=0`，`C12D` 为 `0x2020402c=0x02020000`、`0x2020419c=0x24a4`。因此高位地址也不是唯一根因，当前继续对比原生 12bit NEF 合同。带加载提示的 `nef-dump` 模块 SHA-256 为 `9f4d4e78a99d83f58b62022311d390b21960dcae125bc095ede2853be8cee338`，QEMU loader 和标签检查通过。下一步由用户切换 **12bit 压缩 NEF** 并拍照，抓取真实 `job[2]`、输入打包、pitch、容量和完成状态，再决定是否采用 `job[2]=2` 或 14bit 重打包，避免继续无依据试参。
+
+### 原生 12bit NEF 底层作业修正与 QEMU 验收
+
+12bit 压缩 NEF 的真机 `NEFD000.BIN` SHA-256 为 `5556402394f5b411046fe31fdbf16605b897d6c2ed978df2422534cce2181388`。真实高层预设为 `preset[0]=1`、`preset[2]=2`、6064×4040、初始预测值 512、code 指针 `0x119c64ac`、length 指针 `0x119c659c`、输入 `0xec14f800`、输出 `0xe7f3d800`、源/目的 pitch 均为 `0x2390=9104`、输出上限 `0x02313880=36,780,160`。容量精确等于 **9104×4040**，不是此前误写的“理想 packed 12bit 加四行”。12bit 码表为：
+
+```text
+codes   = 3c00 3800 3000 2000 1000 0000 1800 2800 3400 3a00 3e00 3f00 3f80 0000 0000
+lengths =    5    5    4    3    3    2    3    3    4    5    6    7    7    0    0
+```
+
+重新反编译 `0x103b784a` 后确认，0x54 字节高层预设不能直接当作 `0x103b260e` 的 0x48 字节底层作业。对于本次 `preset+0x30 == 0` 的原生无损作业，转换结果为 `job[0]=1`、`job[1]=0`、`job[2]=2`、`job[3]=0`、`job[4]=0`、`job[5]=0`、`job[0x30]=0`、`job[0x31]=0`、`job[0x32]=0`；宽高从 `preset+4/+8` 复制到 `job+6/+8`。此前把全幅宽度 `0x17b0` 拆成 `job[4]=0xb0/job[5]=0x17`，并把高层 `+0x34/+0x38` 的 `0x0a/0xab` 无条件写到底层 `job[0x31]/job[0x32]`，均属字段误读，现已修正。两份 12bit/14bit 抓包的全局命令均为 `0x42192c42`，探针不再使用旧值 `0x42192c41`。静态回退预设也已完整替换为本次 12bit 数据。
+
+修正版 `artifacts/Z62APP-compress-nef-buffer.BIN` 为 6,080 字节，SHA-256 `5cedd6069f32f29299911e5a8750b7b90bb49fdd03f694adf568a3a657d63c49`，默认包含 `Custom FW: loaded`。复现构建及仿真启动命令为：
+
+```sh
+python3 z62_extensions/tools/build.py \
+  --raw12-compress-single --raw12-compress-crop1080 \
+  --raw12-compress-nef-buffer --raw12-compress-nef-static \
+  --output artifacts/Z62APP-compress-nef-buffer.BIN --force
+
+EXPEED_NEF_ALLOW_RTOS=1 EXPEED_NEF_TWO_STAGE=1 \
+OUT=/Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_native12 \
+MODULE=/Users/floweylyu/Projects/z62fw_patch/artifacts/Z62APP-compress-nef-buffer.BIN \
+HMP_PORT=4446 VNC_DISPLAY=:4 \
+bash tools/run_raw_compress_qemu.sh
+```
+
+QEMU 输出目录为 `other_researches/qemu-expeed/out/raw_compress_native12`。加载器返回 `status=11/result=0`，`v` 后帧通知从 4999 增至 5064；只发送一次 `r`，确认 `MOVIE_ACTIVE=1`，录制 3 秒后停止并等待 25 秒。新文件为 `RAWC000.BIN`、`C12S001.BIN`、`C12D002.BIN`、`RAW12005.Z12`、`R12S000.BIN`。基础虚拟卡中另有旧文件，不能仅凭文件名存在判断本轮成功。
+
+`C12S` 版本 4 返回 `error=0`、`stage=9`、`wait_result=1`、状态三字数 `0/0/1664404`、容量 3,283,200、守卫 `0xa5c12a5a`。`C12D` 和运行时内存均确认底层 `job[4]/job[5]/job[0x31]/job[0x32]` 为 0，裁剪为 `(64,28)` 的 1920×1080，预测值 512，源/目的 pitch 为 3040。`RAWC000.BIN` 为 1,664,404 字节，SHA-256 `bf03a1cf5f96cedeb6f14a316347a122774ec772e188f0ec8c9f57f0be5520e7`。`tools/verify_raw_compress.py` 独立解码 **2,073,600 个样本全部一致**，消耗 13,315,232 bit，尾部 3 个零填充位正确；验证 JSON 为输出目录的 `verification.json`。ticks 63,123 只描述模拟环境，不能外推真机吞吐。
+
+原生 12bit 修正版已进行首轮真机测试，输出为 `C12S000.BIN`、`C12D001.BIN`、`R12S000.BIN` 和 `RAW12000.Z12`，没有 `RAWC`。`C12S` SHA-256 为 `5322319f9608e94de3819cb7716da7176927c3102ef36eb13839a157fe76f872`，仍为 `error=0x3102`、`wait_result=0`、三个保存的状态字均为 0；`C12D` SHA-256 为 `7682119af7388b00ed66ca5d6dd5f0e5c242faae25d505c3b669fcbbc8a35e8f`。运行时作业确认 `job[2]=2`、`job[4]/[5]/[0x31]/[0x32]=0`、预测值 512、原生 12bit 码表、输入 `0xec1644e0`、输出 `0xe7f3d800`、容量 3,283,200 均已生效。因此这次失败不能再归因于上述旧字段误读。
+
+`R12S` 为 `state=2`、`captured=1`、`exported=1`、无撕裂；Z12 为 3,459,600 字节，SHA-256 `ecfc1391594195a9b0e1306792d12938475d6fd384020b7eb7639e8338926f19`，证明原始帧采集和导出仍然正常。真机硬件在启动后给出 `0x2020402c=0x02020000`，`0x2020419c=0x243a`；原厂 ISR 在 `0x02000000` 错误路径中不保存三个完成状态字，因此 `0x243a` 不是可接受的压缩长度，也不能导出后冒充有效码流。
+
+与真实 12bit NEF 完成快照对照，压缩配置寄存器中的模式、码表和预测值一致，只有预期的几何、容量及运行状态不同；另一个明确差异是本模块把 `0x20204020` 留为 0，而原厂 `0x103b7974` 会从全局 `+0x20` 取得 `0x05040017`，经 `0x103b2868` 写入 `0x20204020`。当前直启路径先清零该字段再以 0 调用配置，省略了原厂控制合同。控制修正版为 `artifacts/Z62APP-compress-nef-control.BIN`，6,080 字节，SHA-256 `2bd27d25ee76e9442f587a8aa3b980b536b785048c7d4057d44d5a67919a240f`。代码保留全局 `+0x20` 的非零原值，未初始化时使用抓包值 `0x05040017`，再把同一值传给 `0x103b2868`，不再清零。QEMU 输出目录为 `other_researches/qemu-expeed/out/raw_compress_native12_control`；loader 为 11/0、录像实际激活，`C12D` 显示 `0x20204020` 在配置后的快照 0 为 0，在预备、启动和等待后的快照 1–3 均为 `0x05040017`。`C12S` 仍为版本 4、无错误、状态三字数 `0/0/1664404`、容量 3,283,200、守卫完整；码流 SHA-256 与上一版相同，独立解码 2,073,600 个样本全部一致，验证 JSON 为该目录的 `verification.json`。控制修正版的真机复测仍未成功：`C12S` SHA-256 `57e58fc313523235efa9a19b2bb1f2d7b8c346bc21f3e32de37f0a5f2093ee56`，继续返回 `error=0x3102`、完成状态字全 0、无 RAWC；`C12D` SHA-256 `c34c7e70f093a127886bc1891401136958608483ea9a3535fea42e73057dbe84`，快照 1–3 均确认 `0x20204020=0x05040017`，但启动后仍为 `0x2020402c=0x02020000`、`0x2020419c=0x24a2`。因此**缺少该控制值不是唯一根因，此假设已排除**。R12S 仍为捕获 1 帧、无撕裂、无拒绝，Z12 SHA-256 为 `a73daba0db7fc131c4d35c2a582884a0262e1a9e527773b7c482cbb20631d5fd`。
+
+下一步不再盲调码表，而是增加原厂全幅恒定输入对照：在原厂输入缓冲中构造已知 512 的 12bit 帧，采用 6064×4040、pitch 9104、原生 12bit 作业和原厂输出上限。该测试用于分离自定义硬件路径是否可用与 LiveView 几何/像素内容问题；它不是实际 RAW 录像功能，也不能替代真实帧验收。
+
+新增 `--raw12-compress-nef-selftest`，必须搭配 `--raw12-compress-nef-buffer`，且与 `--raw12-compress-crop1080` 互斥。每对 512/512 样本打包为 `00 02 20`，每行末尾 padding 置 0；输出上限保持原厂 36,780,160 字节。为不在原厂缓冲区未知边界之外写字，内部守卫放在输出区 16 MiB 处。验证器新增互斥的 `--constant-sample` 输入模式，直接构造期望值，不伪造 Z12；普通 `--z12` 模式已用上一轮真实码流回归通过。
+
+两次无效自检均保留：首版误写中间字节 `0x22`，得到 512/514 交替样本；修正为 `0x02` 后输入内存已经正确，但仍把守卫放在 8 MiB。实际上恒定 512 的所有差分属于类别 0，而原生 12bit 码表的类别 0 是 5bit，理论长度为 `24,498,560×5/8=15,311,600` 字节，并非按 2bit 估算的 6,124,640。第二轮长度 `0xe9a2f0` 已与理论值完全一致，仅因 8 MiB 守卫被覆盖而拒绝导出；两轮均未计为压缩验收通过。
+
+最终模块 `artifacts/Z62APP-compress-nef-selftest.BIN` 为 6,144 字节，SHA-256 `41ce80033d949c1c7814abc1151bc4271122ee393b2fe181af427e1b84d88dd8`。复现命令：
+
+```sh
+python3 z62_extensions/tools/build.py \
+  --raw12-compress-single --raw12-compress-nef-buffer \
+  --raw12-compress-nef-static --raw12-compress-nef-selftest \
+  --output artifacts/Z62APP-compress-nef-selftest.BIN --force
+
+/Users/floweylyu/Projects/nikon-fw-key-tool/.venv/bin/python \
+  tools/verify_raw_compress.py \
+  --status /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_nef_selftest_v3/export/C12S001.BIN \
+  --stream /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_nef_selftest_v3/export/RAWC000.BIN \
+  --constant-sample 512 \
+  --output /Users/floweylyu/Projects/nikon-fw-key-tool/other_researches/qemu-expeed/out/raw_compress_nef_selftest_v3/verification.json
+```
+
+最终 QEMU 运行确认 loader 11/0、实际录像激活、全部导出完成，输入首行和后续抽查均为 `00 02 20`。`C12S` 为无错误、`wait_result=1`、状态三字数 `0/0/15311600`、容量 36,780,160、16 MiB 守卫完整。`RAWC000.BIN` SHA-256 为 `874b0a21023c91acb056da91922588320606b50c0b01c5f05c81fdc0a112f4aa`；独立解码 **24,498,560 个样本全部为 512**，消耗 122,492,800 bit，无尾部填充位。验证 JSON 为 `other_researches/qemu-expeed/out/raw_compress_nef_selftest_v3/verification.json`。真机全幅恒定对照仍失败：`C12S` SHA-256 `7dfe9c15cb354d48aac3012208fcd1c8f3742e0b85969572a85c3deae443ba51`，`C12D` SHA-256 `cef2977d84bc644f3872718e3eb50bf56b2f77ecd318f4875ea964ddea69ecb1`。作业确认为 6064×4040、pitch 9104、容量 36,780,160、原生 12bit 码表和预测值 512，源/目的地址与原厂一致，控制 `0x20204020=0x05040017` 也有效；启动后仍为 `0x2020402c=0x02020000`，完成状态字全 0，没有 RAWC。由此排除 LiveView 几何和像素内容作为唯一根因，后续转向原厂任务、资源和启动合同。
+
+通过直接扫描原厂 Thumb `BL`，找到 `0x103b7974` 和 `0x103b7734` 的三个真实上层调用点；它们都位于完整封装 `0x103b79e8`。该封装按 `context+0x10` 选择三类作业，准备后以 3000 ms 调用 `0x103b7734`，随后读取全局状态、复制三个完成字、释放资源并执行 `context+0xc` 的可选回调。当前模块的直启路径没有复现完整事件等待。下一步需解析上下文字段和模式键，不能把该封装误当成只接受任意作业指针的 API。
+
+已确认压缩分支对应 `context+0x10=0x42192c42`，`context+0x14` 为当前 12bit 高层预设；该分支从预设 `+0x50` 读取 `0x05040017`。但 `0x103b7734` 还把上下文传给 `0x103878fc`，使用 `+0x28` 的事件映射及 `+0x14c/+0x150` 的同步对象，因此不能只构造 0x1c 字节头部直接调用。
+
+为找到真实上下文，`NEFD` 诊断追加只读扫描：在主 RAM `0xc1800000–0xc6100000` 中查找 `+0x10==0x42192c42` 且 `+0x14==当前预设` 的候选，最多保存 8 个，每个 0x200 字节。原 2,316 字节内容不变，追加 16 字节 `NEFC` 头（魔数 `0x4346454e`、版本 1、总匹配数、实际保存数）、8 个地址和实际保存的上下文内容。诊断等待上限从 120 秒延长到 600 秒。模块为 `artifacts/Z62APP-nef-context.BIN`，SHA-256 `4976a15c221bcd5d1e9984358014bf383db1b172388f6af4bac4773cd21a7c47`。
+
+**QEMU 扫描尚未得到验收。** 已实际设置 RAW、12bit、无损压缩和静音拍照，并尝试半按、全按及组合快门，但虚拟卡没有产生照片，原厂预设指针始终为 0；两次旧上限超时及延长后的超时都不能解释为“无上下文候选”。因此下一证据必须来自真机正常拍摄，不能把这次仿真记录为扫描器通过。
+
+### 原厂 NEF 封装提交路径（Z7II movie_raw 移植）
+
+`other_researches/z7ii-extensions` 在 preview.49–52 已交付完整 RAW 视频：FX 4K 3826×2158 与 FX 1080p 2070×1166 的 RAW12 连续录制、原厂 NEF 硬件无损压缩、CinemaDNG 转换与 MOV 双录同步，并有真机样片。其 NEF 提交机制与我们此前 6 轮真机失败的直启路径根本不同：z7ii **不直接驱动 RAW block**，而是构造 request 对象交给原厂 NEF 路径（`plugins/movie_raw/movie_raw_nef_stream.h`），由原厂代码完成转换、等待与回调。这正对应我们上一节"直启路径没有复现完整事件等待"的结论方向。
+
+对 Z6II 主模块重新反汇编后确认，**Z6II 存在与 z7ii 完全同构的原厂封装** `0x103b79e8`（Thumb 调用 `0x103b79e9`）：
+
+- request 布局与 z7ii `nef_request` 一致：`+0x00..+0x08` 三个链接字（同步直调用不到）、`+0x0c` 回调、`+0x10` 命令字、`+0x14` 高层预设指针、`+0x18` 回调上下文。回调签名 `callback(code, context)`。
+- 全局常量（`NefGlobals` 读取）：`0x103b7b20=0x42192c22`，故无损压缩分支命令字为 `0x42192c42`（与真机抓包一致）；`0x103b7b24=0xc1d52d34` 为 NEF 任务控制块，与 z7ii `NEF_QUEUE=0xb1d52d34` 仅 RAM 基址不同；`0x103b7b28=0xc180963c` 即我们直启使用的 `RC_GLOBAL`；`0x103b7b34=0xbde6d3bf`，使命令字 `0x42192c42` 在 `0x103b7974` 中映射到 `0x103b784a`（mode0 无损）。
+- `0x103b79e8` 压缩分支把 `request+0x14` 存入 `RC_GLOBAL+0x0c`、从预设 `+0x50` 取控制写 `RC_GLOBAL+0x20`，调 `0x103b7974`（acquire 资源＋`0x103b784a` 预设转底层 job＋`0x103b260e` 配置＋`0x103b2868` 控制＋`0x103b25f0` 预备），再 `0x103b7734` 启动并等待完成，最后 `0x103b25b2` 释放资源并执行 `request+0x0c` 回调。
+- **预设格式与 z7ii `nef_desc[27]` 完全同源**：前 21 字即真机抓到的原生 12bit NEF 高层预设；完成时 `0x103b79e8` 写回 `desc[22]/[23]`，`0x103b7d3a`（经 `0x103b28c0` 读 ISR 保存区）把 `0x20204194/98/9c` 复制到 `desc[24]/[25]/[26]`。**Z6II 输出长度在 `desc[26]`（`0x2020419c`）**，与 z7ii 用 `desc[25]` 不同，不能照搬其下标。`0x103b784a` 的预设→job 转换由原厂完成，替代我们手工复现且反复出错的 `raw12_compress_prepare_job`。
+
+据此新增 `--raw12-compress-native`（依赖 `--raw12-compress-single`，可搭配 crop1080 / nef-buffer / selftest）：复用现有单帧捕获与导出框架，仅把直启替换为构造 27 字预设＋7 字 request 后同步调用 `0x103b79e9`，长度取 `desc[26]`，状态字、回调 code、MMIO 快照与完整预设一并写入 `C12S/C12D`。实现见 `z62_extensions/sdk/raw12_compress.h` 的 `raw12_compress_run_native`。复现构建：
+
+```sh
+python3 z62_extensions/tools/build.py \
+  --raw12-compress-single --raw12-compress-crop1080 --raw12-compress-native \
+  --output artifacts/Z62APP-compress-native.BIN --force
+```
+
+native 模块 `artifacts/Z62APP-compress-native.BIN` 为 5,952 字节，SHA-256 `93d22afb199120f1c2b75f2c61cfa733f48305a1c2a36e265fb682b01417e36d`。
+
+**QEMU 对照验证（关键边界）。** 用 HMP `sendkey v/r` 驱动录像（`tools/hmp_send.py`，`x /1xw 0xc18117a8` 读 `MOVIE_ACTIVE`，loader `status=11`／`module_result=0` 经锚点 `0xc18aedb8` 确认模块已加载）：
+
+- 直启对照模块 `artifacts/Z62APP-compress-direct-control.BIN`（6,080 字节，SHA-256 `d7206d7db4d657785cb2d7d3c1f1efbbc56b310c96652a7c3a66a2f0e2718089`，同 `--raw12-compress-crop1080` 但不含 native）在同环境完整通过：`RAWC000.BIN` 1,664,404 字节、`C12S001` `error=0/wait_result=1/length=0x196594/stage=9`、`C12D002`，独立标量 F0 解码 2,073,600 样本全部一致，验证 JSON 为 `out/raw_compress_direct_control/export/verification.json`。
+- native 模块在**相同驱动流程**下录像后无任何 `RAWC/C12S/C12D/R12S` 产出，`MOVIE_ACTIVE` 停在 `0x02000000`，worker 未写状态文件。由于直启在同环境能读到 ISR 保存的状态字（证明 RAW block ISR 在 QEMU 运行），而 native 与直启的唯一差别是用 `0x103b7734` 等待完成事件而非轮询，可定位 native 卡在 `0x103b7734` 的事件等待——QEMU 的 NEF 事件**通知**链不完整（与上一节"QEMU 拍照 NEF 不产生照片、预设指针为 0"一致），并非预设/request 格式错误的确证。
+
+**结论与下一步。** native 同步直调走的是完整原厂封装＋真实 12bit 预设，但 `0x103b79e8` 是 NEF 任务内部处理器、`0x103b7734` 等待的是 NEF 任务的消息，同步直调在我们的 worker 上下文等待该消息，QEMU 卡死正源于此，真机同样有风险。因此真机首选改为下一节的**异步入队（async）**，native 同步作对照；`0x103b7b3c` 存 `0x103b79e9` 函数指针，属 NEF 命令分发表。真机测试需取回 `C12S/C12D/RAWC/R12S/RAW12` 与同次 MOV；只有 `desc[26]` 长度非零、未越容量且独立逐样本解码一致才接受成功。真机验证未完成前，native 不进入稳定发布。
+
+### 异步入队提交路径（Z7II 0x103b57bc 同构定位）
+
+native 同步直调 `0x103b79e8` 存在上下文问题：该函数是 NEF 任务**内部**的作业处理器，其 `0x103b7734` 经 `0x103878fc` 从 NEF 控制块 `0xc1d52d34` 的事件映射接收的，是 **NEF 任务的消息**。在我们的 worker 里同步直调，等于在自己的上下文等待本应属于 NEF 任务的消息——QEMU 卡死正源于此，真机同样有风险。z7ii 的做法是把 request **post 给原厂 NEF 任务**，由任务在正确上下文处理并回调。
+
+反汇编 Z7II 主模块（`firmware/Z7_2_0170.bin` 解密得 `eg1840_mas_01700`，模块 off `0x8e0d4`）确认：`0x103b57bc` 是 `post(队列, request)` 的尾调用封装（`mov r1,r0; ldr r0,[pc]; b.w #post`），`0x103b57ce` 是带信号量锁＋3000ms 等待的版本（即 z7ii 用的 `0x10360f2e/0x10360f12` 信号量）。在 Z6II 主模块中按同一指令模式找到**完全同构**的封装：
+
+| 作用 | Z7II | Z6II |
+| --- | --- | --- |
+| post 提交封装（z7ii `CALL(0x103b57bd)`） | `0x103b57bc` | `0x103b7bc0`（Thumb `0x103b7bc1`） |
+| 第二 post 封装 | `0x103b57c6` | `0x103b7bca` |
+| 带锁提交＋3000ms 等待 | `0x103b57ce` | `0x103b7bd2` |
+| post 原语 | `0x10385466` / `0x1038548e` | `0x1038786e` / `0x10387896` |
+| NEF 队列 | `0xb1d52d34` | `0xc1d52d34`（`0x103b7d78` 字面量） |
+| NEF 锁（信号量） | `0xb1809648` | `0xc1809650`（`RC_GLOBAL+0x14`） |
+| 信号量获取 / 释放 | `0x10360f2e` / `0x10360f12` | `0x1035d1d6` / `0x1035d1ba` |
+| 事件等待 / 清除 | — | `0x103878e4` / `0x103878d4` |
+
+`0x103b7bd2` 反汇编确认其流程为：取 `RC_GLOBAL+0x14` 信号量 → `0x103b7bc0` post → `0x103878e4` 等 3000ms → 状态检查 → 释放信号量，与 Z7II `0x103b57ce` 逐步对应。Z7II 与 Z6II 代码地址不对应（`0x103b57bc` 在 Z6II 是无关 MIPU 函数），但 NEF 子系统的**封装结构、队列与数据结构布局一致**，故按指令模式而非地址对应定位。
+
+新增 `--raw12-compress-async`（依赖 `--raw12-compress-native`）：复用 native 的 27 字预设与 7 字 request，改为 `WORD(0xc1d52d34+0x20)>0` 就绪检查 → `0x1035d1d6` 取锁 → `0x103b7bc1` post → 轮询回调（3000ms 超时）→ `0x1035d1ba` 放锁，长度仍取 `desc[26]`。实现见 `raw12_compress.h` 的 `raw12_native_submit_async`。模块 `artifacts/Z62APP-compress-async.BIN` 为 6,080 字节，SHA-256 `415496e7f8ac9e10093d3b4412701a7447f86c436a8760bb32218195a0232abd`。复现构建：
+
+```sh
+python3 z62_extensions/tools/build.py \
+  --raw12-compress-single --raw12-compress-crop1080 \
+  --raw12-compress-native --raw12-compress-async \
+  --output artifacts/Z62APP-compress-async.BIN --force
+```
+
+QEMU 中 `0xc1d52d54`（队列 `+0x20`）读出 `0x01000013>0`，说明 NEF 队列控制块已初始化；但原生 NEF 任务的消息处理在 QEMU 不活跃（与拍照 NEF 失败一致），**async 与 native 都无法在 QEMU 验收，只能真机**。
+
+**真机测试方案（三候选对比）。** 优先 **async**（z7ii 验证的原厂任务路径，且避免 native 的等待上下文问题），其次 native（同步直调对照），直启作已知基线。三模块均在停止录像后执行，需取回 `C12S/C12D/RAWC/R12S/RAW12` 与同次 MOV。async 状态判据：`error=0x3106`＝NEF 队列未就绪（录像时 NEF 任务未运行），`0x3107`＝取锁失败，`0x3102`＝3000ms 内未收到回调；只有 `desc[26]` 长度非零、未越容量且独立逐样本解码一致才算成功。worker 阻塞时重启恢复。真机验证未完成前，native/async 均不进入稳定发布。
+
+### 真机 NEF 压缩首次成功（native/async，已验收）
+
+用户上机（crop1080 居中 1920×1080）返回 `RAWC000.BIN`、`C12S001.BIN`、`C12D002.BIN`、`R12S000.BIN`、`RAW12000.Z12`，正式证据存于 `artifacts/camera-nef-pass/`。`C12S` 为 `error=0`、`wait_result=1`、`stage=9`、guard `0xa5c12a5a` 完整，`C12D` 2,408 字节（native/async 调试布局，区别于直启 2,344）。**这是 native/async 在真机的首次输出，此前直启多轮真机均未生成 RAWC，且未出现同步直调卡死。**
+
+**长度下标修正（关键）。** `C12S` 的 `status2`（`desc[26]`）为 2,073,600＝1920×1080，是**像素数**（与 Z7II 一致）；`status1`（`desc[25]`）为 1,489,524，才是**真实压缩长度**。此前 native/async 误用 `desc[26]` 作长度，按像素数导出。真机证明：**输出长度在 `0x20204198`（`desc[25]`），`0x2020419c`（`desc[26]`）是像素数**。QEMU 模型把长度写 `0x19c`，与真机不同，故直启在 QEMU 用 `desc[26]`/st2 恰好成立，真机必须改用 `desc[25]`。代码已修正 `raw12_compress_length=desc[25]`，注释同步更新。
+
+**独立解码验收。** 取 RAWC 前 1,489,524 字节（`desc[25]`，即 `artifacts/camera-nef-pass/RAWC_trim.bin`），`tools/verify_raw_compress.py` 独立标量 Nikon F0 解码：**2,073,600 个样本与 Z12 居中裁剪 (64,28) 的 1920×1080 全部一致（mismatches=0）**。`consumed_bits=11,916,191`，长度 1,489,524 字节，占理想 packed12 的 **47.89%**、容量 45.37%。末尾仅 1 个填充比特为 1（真机硬件填 1，QEMU 填 0）。验证器已放宽为不检查 padding 值、并只用 `status[10]` 比对长度（`desc[26]` 是像素数，不能作长度交叉验证）。验证 JSON：`artifacts/camera-nef-pass/verification.json`。
+
+**真机吞吐。** `C12S` `ticks=567432`（48MHz 约 **11.8ms/帧**，等效约 **84.6fps**）。此值来自真机硬件，可用于连续化估算：1080p 单帧约 1.49MB、47.9%，25fps 输出约 37MB/s；4K 像素约 4 倍，等效约 21fps。压缩率随场景变化，连续吞吐与 H.264 并发仍需实测。
+
+修正后模块：`Z62APP-compress-async.BIN` 6,080 字节 SHA-256 `2cdf04eef031ecb1d47ccc9d26c2c8545b3c01fa81d7210c1bed36f6f21957ba`，`Z62APP-compress-native.BIN` 5,952 字节 SHA-256 `8a8ffc9e207a754cb5531dba7eb7e002ace2323b8fa4db50e427d305c249135a`。
+
+**NEF→DNG 转换器。** 新增 `tools/nef_to_dng.py`：从 C12S 读几何与预测种子，用独立标量 F0 解码 RAWC 为 12bit Bayer，再经 `z12_to_dng.write_dng` 写未压缩 16bit DNG。已对真机帧验证：`--stream artifacts/camera-nef-pass/RAWC_trim.bin --status artifacts/camera-nef-pass/C12S_fixed.bin --output frame.dng`，输出 1920×1080、2,073,600 样本、47.89%、RGGB，DNG 像素与 Z12 裁剪一致（`artifacts/camera-nef-pass/frame.dng`）。渲染画面为均匀暗场（源帧像素仅 251–392/4095，系拍摄时镜头盖或暗处所致，R12S 无撕裂、样本有变化，数据有效），色彩矩阵仍为未校准恒等，预览偏暗不属压缩问题。后续连续 ZRV 的多帧转换复用同一解码器。
+
+**结论：单帧 NEF 硬件无损压缩已在 Z6II 真机打通，这是连续 RAW 视频的关键前提。本次真机确认使用 async（异步入队 `0x103b7bc1`），即 z7ii 验证的原厂任务路径在 Z6II 成立**；native 同步直调未再单独上机，连续化基于 async。下一步为连续采集＋连续异步入队＋写卡流水线（见 movie_raw 移植蓝图）。两者共用同一预设与完成写回，差别仅在提交函数。
+
+### 连续 RAW 视频移植蓝图与 ZRV 容器
+
+**ZRV 容器（与 z7ii movie_raw 一致，已落地）。** 文件头 64B（16 个 LE u32）：`ZRV1`(0x3153525a)、版本、target、64、源宽、源高、源行距、码位(12)、fps 分子、帧步进、CFA、帧宽、帧高、crop_x、crop_y、帧上限。每帧 64B packet 头：`ZFR1`(0x3152465a)、64、payload_bytes、ordinal、address、start_tick、copy_ms、tail_token、reserved[8]，随后为该帧 NEF 压缩码流（预测种子 512）。结尾 `ZEND`(0x444e455a) footer。转换器 `tools/zrv_to_dng.py` 已实现：解析 ZRV→逐帧独立 F0 解码→DNG 序列，用真机单帧构造 `sample.zrv` 验证，输出与 `nef_to_dng` **逐字节一致**（SHA `cb9e1596…`）。
+
+**连续化任务结构（基于 z7ii，按 Z6II 现状裁剪）。**
+- 采集：MIPU hook `status&0x1000` 每帧完成通知，源地址 `0x20380310`、几何 `0x20380048`/行距 `0x2038030c`。worker 把每帧复制到 slot 环形；连续 3.46MB/帧 @25fps≈86MB/s，CPU 复制曾致花屏重启，需 DMA（已有 dma-stream 研究）或接受丢帧并记 ordinal。
+- 压缩：每 slot 独立 27 字 desc＋7 字 request，`request.context=slot` 供回调区分，`0x103b7bc1` 异步入队，回调按 slot 置完成位并读 `desc[25]` 长度。双 slot 使采集与压缩重叠。
+- 写卡：card 侧从压缩完成队列取帧写 ZRV packet，停止时 flush＋ZEND footer。压缩输出 1080p 约 37MB/s@25fps，接近 SD 实测 36MB/s，CFexpress 更宽裕。
+- 丢帧：ordinal 记录真实帧号，转换器可按 ordinal 对齐/补黑（z7ii drop-expired 机制）。
+
+**分阶段。** ①单帧 async 压缩（已验收）＋NEF/ZRV→DNG 转换器（已验证）；②连续采集＋连续异步入队＋ZRV 写卡 MVP（双 slot，先 CPU 复制、接受丢帧，验证链路）；③DMA 采集与多任务提吞吐；④分段、PCM 音频、方向元数据、MOV 同步、RAW 菜单。②③需真机迭代，QEMU 无法验收原生 NEF 路径。
+
+### 连续 RAW 视频 MVP 骨架（--raw12-video，未上机）
+
+新增 `z62_extensions/sdk/raw12_video.h` 与构建选项 `--raw12-video`：双 slot 连续采集＋每帧 `0x103b7bc1` 异步入队＋ZRV 写卡，复用 async 单帧已验证的提交路径与 ZRV 容器。模块 `artifacts/Z62APP-rawvideo.BIN` 3,712 字节，SHA-256 `1ebdfdb2e813650bd0579c1bf43d8d21d1906fa0d54e6107977e02631913534e`。复现构建：`python3 z62_extensions/tools/build.py --raw12-video --output artifacts/Z62APP-rawvideo.BIN --force`。
+
+机制：hook `status&0x1000` 帧通知→`rv_step` 复制源帧到 slot→`rv_fill_job` 构造 per-slot desc/request（`request.context=slot`）→`rv_submit` 异步入队→`rv_callback` 按 slot 置完成并读 `desc[25]` 长度→写 ZRV packet；停止时 flush＋ZEND footer，丢帧记 `rv_dropped`、ordinal 记录真实帧号。`tools/zrv_to_dng.py` 可直接转换产出的 `Z62Vnnn.ZRV`。
+
+**未验证风险（必须真机迭代，不得当作已完成功能）**：连续 CPU 复制带宽（约 86MB/s@25fps）会丢帧（MVP 记 ordinal/rv_dropped）；连续 NEF 压缩与原厂 H.264、连续 ZRV 写卡与原厂 MOV 并发；缓存一致性。MVP 为 bring-up 骨架，编译通过但**未上机**，首次短录可能丢帧/花屏，需重启恢复。建议先 2–3 秒短录，取回 `Z62Vnnn.ZRV` 用 `zrv_to_dng.py` 逐帧独立解码验收（样本一致、ordinal 与 rv_dropped 对应）。后续再做 DMA 采集与多任务提吞吐。
+
+### 连续 RAW 视频真机首次产出（已验收链路，丢帧/撕裂待优化）
+
+用户上机短录 `--raw12-video`（**未先拍 NEF**，录像时 NEF 任务已就绪，async 无需拍照激活），产出 `Z62V000.ZRV` 39,276,233 字节，证据存 `artifacts/camera-video-pass/`。ZRV 结构完整：源 2022×1138、帧 1920×1080、crop (64,28)、29.97p、12bit；**22 帧**（ordinal 0–21），`produced=written=22`，**全部压缩并写入**；`dropped=181`。
+
+**独立解码与画面验收。** `zrv_to_dng.py` 解码**全部 22 帧成功、无坏帧**。渲染为清晰真实场景（窗户、衣物、窗台物品，`frame-0000.png`），偏绿为未校准恒等色彩矩阵（预期，非数据问题）。**这证明连续采集→连续 NEF 压缩→连续 ZRV 写卡→ZRV→DNG 的完整链路在 Z6II 真机打通。**
+
+**两个待优化问题（已定位原因）。**
+1. **丢帧严重**：MIPU 约出 203 帧、采到 22 帧（有效约 2.7fps），`dropped=181`。原因是 MVP 用 CPU 复制（3.46MB/帧，约 86MB/s@29.97p），采集/压缩/写卡串行使有效采集率仅约 11%。需 DMA 采集与多任务流水线（z7ii 的 capture/card/encoder 分工）。
+2. **个别帧撕裂**：`frame-0001` 上下两部分窗框错位，是连续采集时源帧在 CPU 复制过程中被下一帧覆盖（MVP 无 z7ii 的 slot 所有权/token/样本校验 `nef_check_samples`）。需引入 slot 所有权与 token/样本校验，或先复制到私有 slot 再提交压缩。
+3. 附带地，MVP 的 `rv_ordinal=rv_produced`（采集序号 0–21 连续），而 `rv_dropped` 记 MIPU 真实帧号跳跃；后续应改用 MIPU 真实帧号作 ordinal，转换器才能按真实时间轴对齐补黑。
+
+**下一步**：DMA 采集＋slot 所有权/token＋多任务提吞吐，再做色彩校准（偏绿）、分段、PCM 音频、MOV 同步。当前 MVP 已验证链路可行性，不作为稳定发布。
+
+### DMA 采集与样本校验升级（--raw12-video 第二阶段，未上机）
+
+定位 Z6II 原厂 raster DMA 任务（与 NEF 同构，按 `mov r1,r0; ldr r0,[pc]; b.w #post` 模式在 Z6II 全固件扫描命中）：post 封装 **`0x1038c384`**（Thumb `0x1038c385`），队列 **`0xc1d533d8`**（与 Z7II `RASTER_QUEUE=0xb1d533d8` 同低 24 位），post 原语 `0x1038786e`（与 NEF 共用）。descriptor 40 字节（format/src_pitch/dst_pitch/width/rows/padding/source/dest/options[5]），opcode `0x42190c01`（Z6II 字面量 `0x1038c8a8`），完成码 `RASTER_SUCCESS=0x42190c41`（Z6II 字面量 `0x102e8e90`）、`RASTER_FAILURE=0x42190c48`。锁 `RASTER_LOCK=0xc18096ac`、`RASTER_MODE=0xc1809694`，信号量 `0x1035d1d6/0x1035d1ba`（与 NEF 相同）。
+
+升级 `raw12_video.h`：`rv_raster_copy` 用原厂 raster DMA 把源帧复制到私有 slot（替代 CPU memcpy），`rv_sample_save`/`rv_sample_check` 在复制前采样源帧 0/中/末行各 64 字节、复制后校验，源帧在 DMA 复制期间被下一帧覆盖则丢弃该帧（`rv_dropped` 计数），消除 CPU 版的帧撕裂。模块 `artifacts/Z62APP-rawvideo-dma.BIN` 4,352 字节，SHA-256 `bc81348031630ef6de542c514e47eea367556b688d1f59469d2e0ebd303e3ab4`。复现构建：`python3 z62_extensions/tools/build.py --raw12-video --output artifacts/Z62APP-rawvideo-dma.BIN --force`。
+
+**真机验证目标**：采集率较 CPU 版（约 2.7fps）提升，保留帧无撕裂。`dropped` 同时含带宽丢帧与样本校验丢弃帧。多任务（写卡并行）为下一步提高采集率的手段；当前仍为单 worker 流水线。原生 raster 任务在 QEMU 的活跃度未验证，DMA 路径同样以真机为准。
+
+### DMA 版首次真机结果与诊断（0 帧，待定位）
+
+DMA 版（`Z62APP-rawvideo-dma.BIN`）真机短录仅得 128 字节（ZRV header＋ZEND footer，**0 帧**），footer `produced=0/written=0/dropped=155`，所有帧被丢弃。疑似 raster DMA 不就绪（`0x3301/0x3302`）或样本校验过严（源帧在 DMA 复制期间被下一帧覆盖，导致校验全失败）。
+
+诊断版 `artifacts/Z62APP-rawvideo-dma-diag.BIN`（4,544 字节，SHA-256 `f6d264bbaa0c0c527ecfcbc2686e8204b1fe572082a5e5a6cf0b22ab7aee35be`）：footer 追加 `rv_dma_ok/rv_dma_fail/rv_sample_fail/rv_last_rc`，样本校验改为**只记录不丢弃**（诊断模式，保留全部 DMA 成功帧含潜在撕裂帧）。复现构建：`python3 z62_extensions/tools/build.py --raw12-video --output artifacts/Z62APP-rawvideo-dma-diag.BIN --force`。判读：
+- `rv_dma_ok=0` 且 `rv_dma_fail` 高：raster DMA 不就绪（`rv_last_rc`：`0x3301`=就绪失败、`0x3302`=锁失败、`0x3303`=DMA 错误、`0x3304`=超时）。
+- `rv_dma_ok` 高且 `rv_sample_fail` 高：DMA 工作但源帧在复制时被覆盖（slot 所有权问题，有撕裂）。
+- `rv_dma_ok` 高且 `rv_sample_fail` 低：DMA 工作且样本稳定。
+
+待用户上机取回诊断数据后定位，再决定修复 raster 就绪/地址，还是引入 slot 所有权与 token。
+
+**诊断结果与地址修正。** 诊断版返回 `rv_dma_ok=0`、`rv_dma_fail=191`、`rv_sample_fail=0`、`rv_last_rc=0x3301`——所有帧在 raster **就绪检查**被拒绝，未提交 DMA。反汇编 Z6II raster 带锁提交函数 `0x1038c3a0` 确认：锁基址为 **`0xc180969c`**（信号量 `base+0x14=0xc18096b0`），此前误用 `0xc18096ac`；`RASTER_MODE` 为猜测地址，已去掉该检查，就绪仅看 `RASTER_QUEUE+0x20`（队列 `0xc1d533d8` 由 post 字面量 `0x1038c47c` 确认，非猜测）。footer 追加 `rv_queue_state`（队列 `+0x20` 实际值）以判断队列是否初始化。修正版 `Z62APP-rawvideo-dma-diag.BIN` 4,544 字节，SHA-256 `405f3462b8903eb4e6133ab34446aa98af1fe3cef340fe49ae2d91b1f1d24599`。待真机复测：若 `rv_queue_state<=0` 则 raster 队列未初始化，需激活 raster 任务或改用 XDMAC；若 DMA 工作则比较采集率与样本校验失败率。
+
+**DMA 修正版真机结果（链路有效，采集率受限于单 worker）。** 修正版真机产出 `Z62V000-dma.ZRV` 36,629,432 字节（证据 `artifacts/camera-video-pass/`）：**19 帧**（ordinal 0–18），produced=written=19，**rv_dma_ok=19、rv_dma_fail=0**（地址修正后 raster DMA 全部成功），rv_queue_state=0x01000017（队列已初始化），dropped=136，rv_sample_fail=2。全部 19 帧独立解码成功，前两帧渲染清晰、**无撕裂**（室内场景，偏绿未校准）。**结论**：DMA 地址修正成功，采集→压缩→写卡链路有效，保留帧无撕裂。但采集率约 3.7fps（19/155），与 CPU 版接近，瓶颈不在 DMA 失败而在**单 worker 串行流水线**（DMA 复制＋压缩提交＋写卡串行，每帧总耗时约 270ms）。样本校验发现 2 帧源帧在 DMA 复制时变化（rv_sample_fail=2，潜在撕裂）。**下一步**：多任务流水线（采集+压缩与写卡并行），采集率瓶颈将移到写卡带宽（约 51ms/帧，约 19fps 上限）。
+
+### 多任务流水线（--raw12-video 第三阶段，未上机）
+
+多任务版 `artifacts/Z62APP-rawvideo-mt.BIN`（4,608 字节，SHA-256 `5076fbc649fe183b94340e1446963cb362a502feb47d350ea08fc5ff9e1e2c49`）：worker（`rv_step`）负责 DMA 采集＋`rv_submit` 异步入队；独立 card_task（`rv_card_writer`，`0x103debc7` 创建＋`0x1035c987` 启动，复用 stream_writer 任务模式与 28 字节 descriptor）负责从压缩完成 slot 写 ZRV packet、停止时 flush＋ZEND footer。slot 状态机 `FREE→ENCODING→READY→FREE`（worker 置 ENCODING、NEF 回调置 READY、card_task 置 FREE），`rv_stop_requested` 在 worker 与 card_task 间传递停止。采集+压缩与写卡并行，采集率瓶颈预计移到写卡带宽（约 51ms/帧、约 19fps）。复现构建：`python3 z62_extensions/tools/build.py --raw12-video --output artifacts/Z62APP-rawvideo-mt.BIN --force`。
+
+真机验证：同前流程短录，对比单 worker DMA 版（19 帧、约 3.7fps），采集帧数应明显增加；检查 rv_dma_fail（应 0）、rv_sample_fail（撕裂）、dropped 与 ordinal。丢帧若仍高则瓶颈在写卡带宽，需分段/exfat prefetch/NVMe timing 或 CFexpress。
+
+**多任务版真机结果与采集瓶颈诊断。** 多任务版真机产出 `Z62V000-mt.ZRV` 47,688,739 字节：**25 帧**（ordinal 0–24），produced=written=25，rv_dma_ok=25、rv_dma_fail=0，rv_sample_fail=2，dropped=158。全部解码成功，前两帧渲染清晰、**无撕裂**（室内场景，偏绿未校准）。**但采集率仅约 4fps（25/183），与单 worker 版接近**，说明瓶颈不在写卡（多任务写卡并行无显著提升），而在**采集/压缩环节**（`rv_raster_copy` 同步等待 DMA 完成，或样本校验/缓存开销）。
+
+新增耗时诊断：footer 追加 `rv_dma_ticks`（DMA 复制耗时）、`rv_encode_ticks`（压缩耗时，提交到 NEF 回调）、`rv_write_ticks`（写卡耗时），均 48MHz tick。含耗时诊断的模块 `Z62APP-rawvideo-mt.BIN` 4,736 字节，SHA-256 `43c369e315fa72a522e8bae49341ccc041de64eb9aefae2668bd8f3d4343bf9b`。真机复测将据各环节耗时定位采集瓶颈（DMA 复制慢／压缩等待／写卡慢），再决定 DMA 复制异步化、专门 capture_task 或减少每帧开销。
+
+另：`loaded_indicator.h` 的加载提示文本按用户要求改为 **「hacked by imjiong」**，后续所有构建均用此提示（替代原 "Custom FW: loaded"）。
+
+### 写卡瓶颈与 CFexpress 优先写入
+
+耗时诊断确证**写卡是唯一的大瓶颈**：`rv_dma_ticks=11.2ms`、`rv_encode_ticks=5.3ms`（都快），`rv_write_ticks=155.7ms`（1.9MB 仅约 12MB/s 有效写速，主因与原厂 MOV 并发分摊存储带宽）。
+
+用户有 CFexpress B 卡，要求 ZRV 优先写入 CFexpress。z7ii browser-gallery 文档明确 **A:=CFexpress/XQD、B:=SD**，故 `rv_open_unique` 改为**优先 A:（CFexpress）、回退 B:（SD）**，与 SD 上的原厂 MOV 双卡分摊。模块 `Z62APP-rawvideo-mt.BIN`（4,608 字节，SHA-256 `dda907df56704d2d82ae636daa21c55498f49262a0b30e34f84973e9993bfa0d`）。真机测试建议原厂视频目标设 SD，ZRV 写 CFexpress，观察写卡速度与采集率提升。
+
+**关于「flash 里的 cfb 写入限速」**：用户提示 z7ii 有此限制。z7ii 发布版中 MRRS/MPS 仅有诊断字段（`mode_profile.h` 的 `nvme_mrrs`/`nvme_mps`：device_cap/original/applied/restored）与宏开关，**未包含具体的限速解除实现**（属未发布研究探针）。z7ii 的 NVMe 研究表明可通过修改 PCIe MRRS/MPS 配置提高 CFexpress 写入速度，但 Z6II 需自行定位 NVMe 控制器与 MRRS/MPS 寄存器。CFexpress B 本身远快于 SD，先验证优先写 CFexpress 的提速效果；若仍慢再在 Z6II 定位并解除 MRRS/MPS 限制。另发现 z7ii `tools/zrv_cinemadng/src/*.rs` 为转换器 Rust 源码，后续可参照完善。
+
+**多任务＋CFexpress 优先＋4 slot 版卡死事件（必须保留的负面结果）。** 该版开始录制后相机无响应、写入指示灯熄灭、live 画面卡顿直至自动重启。用户确认**拔掉 CF 卡、仅用 SD 写入也同样卡死**，故排除 CFexpress 写入路径，最可能为 **4 slot（约 27MB）内存压力**导致系统不稳定。该版本不得继续上机。已回退到 2 slot＋SD 优先（B:），回退后构建 SHA-256 `43c369e315fa72a522e8bae49341ccc041de64eb9aefae2668bd8f3d4343bf9b`，**与此前能成功录 23 帧的版本逐字节一致**，确认真机稳定。后续若增加 slot 须先确认分配器内存上限与系统内存余量，不能直接加到 4 slot。CFexpress 提速方向暂缓，待采集/写卡链路稳定后再评估。
+
+**2 slot＋CFexpress 优先写测试：ZRV 仍写入 SD。** 该组合未再卡死（证实 4 slot 是卡死唯一原因），但 ZRV 未写到 CFexpress，仍写到了 SD——`rv_open_unique` 在 A: 上失败并回退 B:。需区分 CFexpress 未就绪/未识别，还是 Z6II 卷映射与预期不符。新增卷诊断：footer 追加 `rv_open_volume`（实际写入卷，0=A:/1=B:）与 `rv_open_a_fail`（bit0=A: 打开失败、bit1=A: exists 失败），模块 `Z62APP-rawvideo-mt-cfb.BIN`（4,800 字节，SHA-256 `85ee1b676233f312662cd2098e9b47ad08f203e90d2df3fd4ee12e3cce796223`）。待真机复测定位 CFexpress 不可用原因，并需用户确认 CF 卡是否插好、相机是否识别 CF 卡。
+
+**CFexpress 写入成功与写卡瓶颈根因。** 复测确认 `rv_open_volume=0`、`rv_open_a_fail=0`（ZRV 写入 A:=CFexpress 成功），但 `rv_write_ticks=175.4ms`（与 SD 接近），11 帧、dropped=134、rv_dma_fail=0、rv_sample_fail=1。DMA（3.8ms）与压缩（8ms）均快，写卡仍慢，说明瓶颈在写卡路径本身而非卡。**根因**：`raw12_export_write` 每次最多写 64KB，1.9MB 帧拆约 30 次写入，每次有 clean cache＋文件系统/NVMe 调用固定开销，累计约 150ms。**优化**：raw12-video 写入块从 64KB 提高到 **1MB**（每帧约 2 次写入），大幅减少固定开销。模块 `Z62APP-rawvideo-mt-cfb.BIN`（4,800 字节，SHA-256 `70b214f91ed4728d015ec87ed46d064a0641838dd286d6fed39570a06a0bc530`），CFexpress 优先写＋1MB 大块＋2 slot＋耗时诊断。真机验证 `rv_write_ticks` 应大幅下降、采集帧数明显增加。这印证用户所述 cfb 写入限制在驱动/文件系统层，而非卡本身。
+
+**大块写入版结果与结束卡死。** 1MB 块＋CFexpress 版录制本身成功：32 帧（ordinal 0–31），produced=written=32，rv_dma_ok=32、rv_dma_fail=0，rv_open_volume=0（CFexpress），`rv_write_ticks=108.5ms`（较 155–175ms 提速有限），`rv_dma_ticks=4.0ms`、`rv_encode_ticks=5.1ms`，dropped=273、rv_sample_fail=4。**但结束录制后相机卡住并自动重启（重启后不加载模块）**。疑似 `rv_stop` 收尾（等编码完成＋flush 剩余帧＋关闭文件）耗时过长触发看门狗，或 1MB 大块写入给 NVMe 带来压力。已把写入块降到 **256KB**（stream16/bench 已验证的安全值）并将 `rv_stop` 编码等待从 3000ms 降到 **500ms**（压缩仅约 5ms）。模块 `Z62APP-rawvideo-mt-cfb.BIN`（4,800 字节，SHA-256 `c0a8e3e8abd8b0113abe49b0f203de2d93d5c30b4c6eee6d83534eb687e6e162`）。待真机复测结束是否仍卡死；若仍卡死需进一步定位 rv_stop 卡点（等编码／flush／footer／close）或与原厂录像停止的并发冲突。重启后不加载模块属加载时机问题（模块须放在开机时已插入的卡上），与卡死本身无关。
+
+**块大小与命名修正。** 256KB 块版写卡反而更慢（`rv_write_ticks=245.8ms`，17 帧、CFexpress、rv_dma_fail=0），证实**块越大越快**，已回到 **1MB**。用户报告结束卡死为**概率事件**（时序/竞态，非确定性 bug），且**开机录制三次只留一个 ZRV**——命名依赖 `raw12_export_exists` 在 CFexpress 上检测不可靠，导致同名覆盖。已改用**递增序号命名**（`rv_file_seq`，每次录制递增、不再覆盖），保留 exists 检查作双保险。模块 `Z62APP-rawvideo-mt-cfb.BIN`（4,864 字节，SHA-256 `8f8a780ba411d62b68c4426aa2190685ba902fcc78e5907455314c85d46d0966`）。真机复测：多次录制应留下 `Z62V000/001/002…` 多个文件；观察结束是否仍概率卡死；`rv_write_ticks` 应回到约 108ms。结束卡死的时序/竞态仍需真机迭代定位。
+
+**使用注意（用户发现）**：加载器开机时按 B:/A: 顺序尝试加载 `Z62APP.BIN`，后插的卡不会加载——模块须放在开机时已插入的卡上。
+
 ## 固定加载器生成器与发布模块验收
 
 `tools/build_loader_firmware.py` 使用内置的 1,372 字节原生 host、768 字节容器变换表及已验证构建的固定签名，不读取 K8、独立密钥文件或 NumPy。输入必须是 SHA-256 为 `5a9640b4c07abe1ecbf5a52655cbec6b893bba045bb2a1a1d21055b9f8f9d06d` 的原厂 Z6II C 1.70 包；脚本核对原主模块、Hook 和 BSS 边界，重建目录及 CRC，并验证固定签名、解密回读、逐成员内容和完整包哈希。它不是通用的源码构建器：host 改动后必须重新走开发链，不能沿用固定签名和输出哈希。
