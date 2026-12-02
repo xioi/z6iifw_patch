@@ -51,6 +51,15 @@
 #ifndef Z62_RAW12_VIDEO
 #define Z62_RAW12_VIDEO 0
 #endif
+#ifndef Z62_RAW12_VIDEO_WRITE_CHUNK
+#define Z62_RAW12_VIDEO_WRITE_CHUNK 2097152u
+#endif
+#ifndef Z62_RAW12_VIDEO_MXIC_TEST
+#define Z62_RAW12_VIDEO_MXIC_TEST 0
+#endif
+#ifndef Z62_RAW12_VIDEO_HPLUS_TABLE
+#define Z62_RAW12_VIDEO_HPLUS_TABLE 0
+#endif
 #if Z62_RAW12_DMA_STREAM16
 static void raw12_probe_event(z62_u32 status);
 #endif
@@ -61,6 +70,14 @@ static void raw12_probe_event(z62_u32 status);
 #define RH_MIPU_SLOT 0xc1801ed4u
 #define RH_MOVIE_ACTIVE 0xc18117a8u
 #define RH_TICK 0x04266008u
+
+#if Z62_RAW12_VIDEO_SOURCE_TRACE
+#define RV_SOURCE_EVENT_COUNT 8u
+struct rv_source_event {
+    z62_u32 frame, tick, code, status, source_before, source_after;
+};
+static struct rv_source_event rv_source_events[RV_SOURCE_EVENT_COUNT];
+#endif
 
 #if Z62_RAW12_VIDEO
 static z62_u32 rv_card_write_calls;
@@ -80,6 +97,20 @@ static z62_u32 rv_write_trace_slot;
 static z62_u32 rv_write_trace_offset;
 static z62_u32 rv_file_offset;
 static z62_u32 rv_write_stage_stats[5][8];
+#if Z62_RAW12_VIDEO_MXIC_TEST
+static z62_u32 rv_mxic_calls,rv_mxic_hd_calls,rv_mxic_control_nonvideo;
+static z62_u32 rv_mxic_first[4],rv_mxic_last[4];
+static z62_u32 rv_mxic_write_before[4],rv_mxic_write_after[4];
+static z62_u32 rv_mxic_write_samples,rv_mxic_write_hd_samples;
+#if Z62_RAW12_VIDEO_HPLUS_TABLE
+#define RV_HPLUS_MODE_INDEX 1u
+#define RV_HPLUS_BLOCK_BYTES 0x28cu
+#define RV_HPLUS_BLOCK_WORDS (RV_HPLUS_BLOCK_BYTES/4u)
+static z62_u32 rv_hplus_table_applied,rv_hplus_block_valid,rv_hplus_before[4],rv_hplus_after[4];
+static z62_u32 rv_hplus_entry[9],rv_hplus_block[RV_HPLUS_BLOCK_WORDS];
+static z62_u32 rv_hplus_block_pointer;
+#endif
+#endif
 
 static void raw12_write_trace_context(z62_u32 stage,z62_u32 ordinal,z62_u32 slot)
 {
@@ -130,9 +161,30 @@ static z62_u32 raw12_hook_rom_function(z62_u32 address)
 
 static z62_u32 raw12_hook_event(z62_u32 code,z62_u32 status)
 {
+#if Z62_RAW12_VIDEO_SOURCE_TRACE
+    z62_u32 source_before=0;
+    if(status&0x1000u) source_before=RH_WORD(0x20380310u);
+#endif
     z62_u32 result=RH_CALL(raw12_hook_native,z62_u32,z62_u32,z62_u32)(code,status);
     ++raw12_hook_notifications;
-    if(status&0x1000u) ++raw12_hook_frames;
+    if(status&0x1000u) {
+#if Z62_RAW12_VIDEO_SOURCE_TRACE
+        z62_u32 frame=__atomic_load_n(&raw12_hook_frames,__ATOMIC_RELAXED)+1u;
+        volatile struct rv_source_event *event=&rv_source_events[frame%RV_SOURCE_EVENT_COUNT];
+        event->frame=~frame;
+        __asm__ volatile("dmb sy" ::: "memory");
+        event->tick=RH_WORD(RH_TICK);
+        event->code=code;
+        event->status=status;
+        event->source_before=source_before;
+        event->source_after=RH_WORD(0x20380310u);
+        __asm__ volatile("dmb sy" ::: "memory");
+        event->frame=frame;
+        __atomic_store_n(&raw12_hook_frames,frame,__ATOMIC_RELEASE);
+#else
+        ++raw12_hook_frames;
+#endif
+    }
 #if Z62_RAW12_DMA_STREAM16
     if(RH_BYTE(RH_MOVIE_ACTIVE)==1) raw12_probe_event(status);
 #endif
@@ -207,7 +259,8 @@ static z62_u32 raw12_single_ram(z62_u32 address,z62_u32 size)
 
 static z62_u32 raw12_single_fps(z62_u32 code)
 {
-    return code==23 || code==25 || code==29 || code==30;
+    return code==23 || code==24 || code==25 || code==29 || code==30 ||
+           code==50 || code==59 || code==60;
 }
 
 static z62_u32 raw12_single_geometry(void)
@@ -215,14 +268,31 @@ static z62_u32 raw12_single_geometry(void)
     z62_u32 movie_width=RH_WORD(0x24070e00u)&0x7fffu;
     z62_u32 movie_height=RH_WORD(0x24070e04u)&0x1fffu;
     z62_u32 fps=RH_WORD(0x24070e0cu)&0xffffu;
+#if Z62_RAW12_VIDEO_PREVIEW_RING
+    z62_u32 uhd=movie_width==3840u && movie_height==2160u;
+    if((!uhd && (movie_width!=1920u || movie_height!=1080u)) ||
+       (!raw12_single_fps(fps) && fps!=24u && fps!=50u && fps!=59u && fps!=60u)) return 0;
+#else
     if(movie_width<16 || movie_width>1920 || movie_height<16 || movie_height>1080 ||
-       !raw12_single_fps(fps) || (RH_WORD(0x20380300u)&255u)!=2 || (RH_WORD(0x203800a0u)&2u)==0) return 0;
+       !raw12_single_fps(fps)) return 0;
+#endif
+    if((RH_WORD(0x20380300u)&255u)!=2 || (RH_WORD(0x203800a0u)&2u)==0) return 0;
     z62_u32 dimensions=RH_WORD(0x20380048u);
     raw12_single_width=dimensions>>16;
     raw12_single_height=dimensions&0xffffu;
     raw12_single_pitch=RH_WORD(0x2038030cu)&0xffffu;
+#if Z62_RAW12_VIDEO_PREVIEW_RING
+    if((raw12_single_width|raw12_single_height)&1u) return 0;
+    if(uhd) {
+        if(raw12_single_width<3800u || raw12_single_width>4096u ||
+           raw12_single_height<2136u || raw12_single_height>2304u) return 0;
+    } else if(raw12_single_width<movie_width || raw12_single_width>2100u ||
+              raw12_single_height<movie_height || raw12_single_height>1200u) return 0;
+    if(raw12_single_pitch&15u) return 0;
+#else
     if(raw12_single_width<movie_width || raw12_single_width>2100 ||
        raw12_single_height<movie_height || raw12_single_height>1200 || (raw12_single_width&1u)) return 0;
+#endif
     z62_u32 packed=(raw12_single_width*12u+7u)>>3;
     if(raw12_single_pitch<packed || raw12_single_pitch>8192) return 0;
     raw12_single_frame_bytes=raw12_single_pitch*raw12_single_height;
@@ -230,10 +300,14 @@ static z62_u32 raw12_single_geometry(void)
     raw12_single_movie_width=movie_width;
     raw12_single_movie_height=movie_height;
     raw12_single_fps_code=fps;
-    raw12_single_fps_denominator=(fps==23 || fps==29) ? 1001 : 1;
-    raw12_single_fps_numerator=fps==23 ? 24000 : fps==29 ? 30000 : fps;
+    raw12_single_fps_denominator=(fps==23 || fps==29 || fps==59) ? 1001 : 1;
+    raw12_single_fps_numerator=fps==23 ? 24000 : fps==29 ? 30000 : fps==59 ? 60000 : fps;
 #endif
+#if Z62_RAW12_VIDEO_PREVIEW_RING
+    return raw12_single_frame_bytes && raw12_single_frame_bytes<=((uhd ? 16u : 4u)<<20);
+#else
     return raw12_single_frame_bytes && raw12_single_frame_bytes<=(4u<<20);
+#endif
 }
 
 static void raw12_single_release(void)
@@ -289,7 +363,7 @@ static z62_u32 raw12_export_write(int file,void *buffer,z62_u32 size)
         limit=262144u;
 #endif
 #if Z62_RAW12_VIDEO
-        limit=1048576u;
+        limit=Z62_RAW12_VIDEO_WRITE_CHUNK;
 #endif
         if(count>limit) count=limit;
         struct { z62_u32 kind; void *buffer; z62_u32 capacity; } request={1,(unsigned char *)buffer+offset,count};
@@ -301,7 +375,29 @@ static z62_u32 raw12_export_write(int file,void *buffer,z62_u32 size)
         z62_u32 clean_elapsed=RH_WORD(RH_TICK)-clean_start;
         z62_u32 write_start=RH_WORD(RH_TICK);
 #endif
+#if Z62_RAW12_VIDEO_MXIC_TEST
+        z62_u32 mxic_now[4]={RH_WORD(0x20012618u),RH_WORD(0x20012490u),RH_WORD(0x200124a0u),RH_WORD(0x20015010u)};
+        ++rv_mxic_calls;
+        if(mxic_now[1]==0x00500002u && mxic_now[2]==0x00500002u &&
+           (mxic_now[3]==0xfcfcfc00u || mxic_now[3]==0xfcfcfcf0u)) ++rv_mxic_hd_calls;
+        if(mxic_now[0]!=0x01000002u) ++rv_mxic_control_nonvideo;
+        if(rv_mxic_calls==1u) for(z62_u32 i=0;i<4u;++i) rv_mxic_first[i]=mxic_now[i];
+        for(z62_u32 i=0;i<4u;++i) rv_mxic_write_before[i]=mxic_now[i];
+#endif
         z62_u32 result=RH_CALL(0x105c17e5,z62_u32,int,void *,z62_u32,z62_u32 *)(file,&request,count,&actual);
+#if Z62_RAW12_VIDEO_MXIC_TEST
+        mxic_now[0]=RH_WORD(0x20012618u);
+        mxic_now[1]=RH_WORD(0x20012490u);
+        mxic_now[2]=RH_WORD(0x200124a0u);
+        mxic_now[3]=RH_WORD(0x20015010u);
+        for(z62_u32 i=0;i<4u;++i) {
+            rv_mxic_write_after[i]=mxic_now[i];
+            rv_mxic_last[i]=mxic_now[i];
+        }
+        if(rv_mxic_write_samples<0xffffffffu) ++rv_mxic_write_samples;
+        if(mxic_now[1]==0x00500002u && mxic_now[2]==0x00500002u &&
+           (mxic_now[3]==0xfcfcfc00u || mxic_now[3]==0xfcfcfcf0u)) ++rv_mxic_write_hd_samples;
+#endif
 #if Z62_RAW12_VIDEO
         z62_u32 write_elapsed=RH_WORD(RH_TICK)-write_start;
         z62_u32 trace_index=rv_write_trace_next;
@@ -927,6 +1023,10 @@ static void raw12_hook_worker(void *ignored)
         if(RH_WORD(RH_MIPU_SLOT)==(z62_u32)raw12_hook_event) raw12_single_step();
 #endif
         z62_u32 delay=10;
+#if Z62_RAW12_VIDEO_PREVIEW_RING
+        if(rv_open && (raw12_single_fps_numerator==50u || raw12_single_fps_numerator==60u ||
+           raw12_single_fps_numerator==60000u)) delay=1;
+#endif
 #if Z62_RAW12_DMA_SINGLE || Z62_RAW12_DMA_DUAL || Z62_RAW12_DMA_BURST4 || Z62_RAW12_DMA_STREAM8 || Z62_RAW12_DMA_STREAM16
         if(raw12_single_state==1) delay=1;
 #endif
