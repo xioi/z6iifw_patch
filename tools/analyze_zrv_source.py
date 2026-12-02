@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Compare Z62 v13 frame payloads with an optional RST1 capture trace."""
+
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+import mmap
+from pathlib import Path
+from statistics import median
+import struct
+
+from zrv_to_dng import PAGE_BYTES, Z62_TARGET, ZRV_MAGIC, stream_frames
+
+
+WORD_MASK = 0xffffffff
+ROW = struct.Struct('<16I')
+TRACE_CAPACITY = 512
+FRONTEND = struct.Struct('<32I')
+PIPELINE = struct.Struct('<16I')
+SLOT4_ORDINAL = struct.Struct('<I')
+BENCH_HEADER = struct.Struct('<16I')
+BENCH_RECORDS = struct.Struct('<32I')
+BENCH_MAGIC = 0x4e454257
+PIPELINE_OFFSET = ROW.size + FRONTEND.size
+TRACE_V5_BYTES = PIPELINE_OFFSET + PIPELINE.size
+TRACE_V6_BYTES = TRACE_V5_BYTES + SLOT4_ORDINAL.size
+TRACE_DMA, TRACE_SUBMIT, TRACE_CALLBACK, TRACE_WRITE, TRACE_BLOCKED = (1, 2, 4, 8, 16)
+SLOT_STATES = ('free', 'capturing', 'encoding', 'ready', 'writing')
+ALLOC_RECORD = struct.Struct('<4I')
+ALLOC_STAGES = ('', 'page', 'slot1_input', 'slot1_output', 'slot2_input', 'slot2_output',
+                'slot3_input', 'slot3_output', 'trace', 'slot4_input', 'slot4_output')
+ALLOC_RESULTS = ('allocated', 'allocator_failed', 'insufficient_headroom')
+
+
+def read_allocations(data, offset):
+    count, = struct.unpack_from('<I', data, offset)
+    offset += 4
+    if count > 10 or offset + count * ALLOC_RECORD.size > len(data):
+        raise ValueError('Invalid allocation log length')
+    allocations = []
+    for index in range(count):
+        tag, requested, available, largest = ALLOC_RECORD.unpack_from(data, offset + index * ALLOC_RECORD.size)
+        stage, pool, result = tag & 0xff, (tag >> 8) & 0xff, tag >> 16
+        if not 0 < stage < len(ALLOC_STAGES) or pool > 1 or result >= len(ALLOC_RESULTS):
+            raise ValueError('Invalid allocation log entry')
+        allocations.append(dict(stage=ALLOC_STAGES[stage], pool=pool, result=ALLOC_RESULTS[result],
+                                requested_bytes=requested, free_bytes=available, largest_block=largest))
+    return allocations
+
+
+def read_start_diag(path):
+    with path.open('rb') as source:
+        data = source.read(229)
+    if len(data) < ROW.size:
+        raise ValueError('Truncated RVS header')
+    magic, version, reason, failure, *details = ROW.unpack_from(data)
+    if magic != 0x31535652 or (version, len(data)) not in ((1, ROW.size), (2, 228)):
+        raise ValueError('Unsupported RVS layout')
+    report = dict(version=version, reason=f'0x{reason:04x}', startup_allocation_failure=failure,
+                  active_slots=details[8], input_frame_bytes=details[9], output_capacity=details[10])
+    if version == 2:
+        report['allocations'] = read_allocations(data, ROW.size)
+    return report
+
+
+def frontend_snapshot(words):
+    irq0, irq1, mask0, mask1, state, index, address, tail, index_after = words
+    return dict(irq=[irq0, irq1], mask=[mask0, mask1], masked_irq=[irq0 & mask0, irq1 & mask1],
+                state=state, index=index & 0xff, index_stable=index == index_after,
+                address=address, tail=tail)
+
+
+def read_trace(path):
+    with path.open('rb') as source:
+        data = source.read((TRACE_CAPACITY + 1) * TRACE_V6_BYTES + BENCH_HEADER.size + BENCH_RECORDS.size + 1)
+    if len(data) < ROW.size:
+        raise ValueError('Truncated RST header')
+    header = ROW.unpack_from(data)
+    magic, version, row_bytes, count, overflow, hz, origin, first, written = header[:9]
+    if magic != 0x31545352 or (version, row_bytes) not in (
+            (1, ROW.size), (2, ROW.size + FRONTEND.size),
+            (3, TRACE_V5_BYTES), (4, TRACE_V5_BYTES), (5, TRACE_V5_BYTES),
+            (6, TRACE_V6_BYTES), (7, TRACE_V6_BYTES)):
+        raise ValueError('Unsupported RST layout')
+    trace_bytes = (count + 1) * row_bytes
+    if (count > TRACE_CAPACITY or len(data) < trace_bytes
+            or hz != 48000000 or header[12] >= 1000 or header[13] > 1):
+        raise ValueError('Invalid RST header or length')
+    bench = None
+    if len(data) != trace_bytes:
+        if len(data) != trace_bytes + BENCH_HEADER.size + BENCH_RECORDS.size:
+            raise ValueError('Invalid RST trailer length')
+        bench_header = BENCH_HEADER.unpack_from(data, trace_bytes)
+        if (bench_header[0] != BENCH_MAGIC or bench_header[1:4] != (1, 16, 2)
+                or bench_header[4] != header[13] or bench_header[5] != header[12]
+                or bench_header[6] != 32 << 20 or bench_header[7] != 2 << 20
+                or bench_header[8] != 256 << 10 or bench_header[15] != (BENCH_MAGIC ^ 0xffffffff)):
+            raise ValueError('Invalid write benchmark header')
+        records = BENCH_RECORDS.unpack_from(data, trace_bytes + BENCH_HEADER.size)
+        cases = []
+        for index, offset in enumerate(range(0, len(records), 16)):
+            row = records[offset:offset + 16]
+            if row[0] != index or row[1] not in (256 << 10, 2 << 20) or row[3] != 32 << 20:
+                raise ValueError('Invalid write benchmark case')
+            cases.append(dict(index=row[0], chunk_bytes=row[1], cache_clean_chunk_bytes=row[2],
+                              target_bytes=row[3], data_ticks=row[4], open_ticks=row[5], close_ticks=row[6],
+                              result=row[7], written_bytes=row[8], volume=chr(row[9]) if row[9] else None,
+                              cache_clean_ticks=row[10], file_write_ticks=row[11],
+                              write_calls=row[12], cache_clean_calls=row[13], filename_index=row[14],
+                              completed_tick=row[15]))
+        bench = dict(magic='WBEN', version=1, case_count=2, volume='AB'[bench_header[4]],
+                     clip_index=bench_header[5], bytes_per_case=bench_header[6],
+                     buffer_bytes=bench_header[7], cache_clean_chunk_bytes=bench_header[8],
+                     start_tick=bench_header[9], first_end_tick=bench_header[10],
+                     last_end_tick=bench_header[11], case_results=bench_header[12:14], cases=cases)
+    slot_count = 4 if version >= 6 else 3 if version >= 4 else 2
+    active_slots = slot_count
+    if version >= 4:
+        slots, failure = struct.unpack_from('<2I', data, ROW.size)
+        active_slots = slots or slot_count
+        if version >= 5 and not 2 <= slots <= slot_count:
+            raise ValueError('Invalid active slot count')
+
+    def elapsed_us(start, end):
+        return round(((end - start) & WORD_MASK) * 1e6 / hz, 1)
+
+    rows = {}
+    previous = 0
+    last = (header[15] - origin) & WORD_MASK
+    for offset in range(row_bytes, trace_bytes, row_bytes):
+        (frame, event_tick, code, status, before, after, start_tick, address, source_hash,
+         copy_hash, end_tick, end_frame, end_address, result, event_valid, stable) = ROW.unpack_from(data, offset)
+        relative = (frame - origin) & WORD_MASK
+        if (not previous < relative <= last or event_valid > 1 or stable > 1
+                or (event_valid and not status & 0x1000)):
+            raise ValueError(f'Invalid RST record at notification {frame}')
+        previous = relative
+        ordinal = relative - first + 1 if first else None
+        stages = 0
+        if version >= 3:
+            (stages, slot, submit, callback, callback_code, write_begin, write_end,
+             write_result, dma_begin, encoded_bytes, states, slot0, slot1,
+             card_ticks, clean_ticks, slot2) = PIPELINE.unpack_from(data, offset + PIPELINE_OFFSET)
+            slot_ordinals = (slot0, slot1, slot2)
+            if version == 6:
+                slot_ordinals += SLOT4_ORDINAL.unpack_from(data, offset + TRACE_V5_BYTES)
+            slot_states = [(states >> (4 * i)) & 15 for i in range(slot_count)]
+            if (stages & ~31 or slot >= active_slots or states >> (4 * active_slots)
+                    or max(slot_states) >= len(SLOT_STATES)
+                    or bool(stages & TRACE_BLOCKED) != (result == 0x3309)
+                    or (stages & TRACE_BLOCKED and stages != TRACE_BLOCKED)
+                    or (stages & TRACE_CALLBACK and not stages & TRACE_SUBMIT)
+                    or (stages & TRACE_WRITE and not stages & TRACE_CALLBACK)):
+                raise ValueError(f'Invalid RST pipeline record at notification {frame}')
+        dma_attempted = bool(stages & TRACE_DMA) if version >= 3 else result not in (0x3305, 0x3306, 0x3308)
+        samples_available = dma_attempted and result in (0, 0x3307, 0x3106, 0x3107)
+        rows[ordinal if ordinal is not None else relative] = row = {
+            'notification': frame,
+            'capture_result': result,
+            'capture_source': address,
+            'event_code': code if event_valid else None,
+            'event_status': status if event_valid else None,
+            'event_source_before': before if event_valid else None,
+            'event_source_after': after if event_valid else None,
+            'event_to_capture_us': elapsed_us(event_tick, start_tick)
+            if event_valid and not stages & TRACE_BLOCKED else None,
+            'capture_to_dma_return_us': elapsed_us(start_tick, end_tick)
+            if dma_attempted else None,
+            'notifications_during_capture': (end_frame - frame) & WORD_MASK if dma_attempted else None,
+            'source_at_dma_return': end_address if dma_attempted else None,
+            'source_sample': f'{source_hash:08x}' if samples_available else None,
+            'copy_sample': f'{copy_hash:08x}' if samples_available else None,
+            'source_edge_sample_unchanged': bool(stable) if samples_available else None,
+        }
+        if version >= 2:
+            frontend = FRONTEND.unpack_from(data, offset + ROW.size)
+            row.update(frontend_start=frontend_snapshot(frontend[:9]),
+                                 frontend_end=frontend_snapshot(frontend[9:18]) if dma_attempted else None,
+                                 frontend_slots=frontend[18:26], frontend_geometry=frontend[26:32])
+        if version >= 3:
+            row.update(slot=slot, slot_states=[SLOT_STATES[state] for state in slot_states],
+                       slot_notifications=[(origin + n) & WORD_MASK if state else None
+                                           for n, state in zip(slot_ordinals, slot_states)],
+                       blocked=bool(stages & TRACE_BLOCKED),
+                       event_to_blocked_us=elapsed_us(event_tick, start_tick)
+                       if event_valid and stages & TRACE_BLOCKED else None,
+                       dma_call_us=elapsed_us(dma_begin, end_tick) if dma_attempted else None,
+                       dma_return_to_nef_submit_us=elapsed_us(end_tick, submit) if stages & TRACE_SUBMIT else None,
+                       nef_submit_to_callback_us=elapsed_us(submit, callback) if stages & TRACE_CALLBACK else None,
+                       callback_code=callback_code if stages & TRACE_CALLBACK else None,
+                       encoded_bytes=encoded_bytes if stages & TRACE_CALLBACK else None,
+                       ready_to_write_us=elapsed_us(callback, write_begin) if stages & TRACE_WRITE else None,
+                       write_us=elapsed_us(write_begin, write_end) if stages & TRACE_WRITE else None,
+                       card_call_us=elapsed_us(0, card_ticks) if stages & TRACE_WRITE else None,
+                       cache_clean_us=elapsed_us(0, clean_ticks) if stages & TRACE_WRITE else None,
+                       write_result=write_result if stages & TRACE_WRITE else None)
+    trace = dict(version=version, attempts=count, attempts_over_capacity=overflow, written_records=written,
+                 submitted=header[9], dropped_notifications=header[10], clip_index=header[12],
+                 volume='AB'[header[13]], capture_error=header[14])
+    if bench is not None:
+        trace['write_benchmark'] = bench
+    if version >= 4:
+        trace.update(active_slots=active_slots, startup_allocation_failure=failure)
+    if version >= 5:
+        trace['allocations'] = read_allocations(data, ROW.size + 8)
+    if version == 6 and struct.unpack_from('<I', data, 236)[0] == 0x314d4350:
+        blocks, samples, partial, rejected, allocated = struct.unpack_from('<5I', data, 240)
+        trace['audio'] = dict(native_blocks=blocks, pcm_sample_frames=samples,
+                              partial_groups=partial, rejected_descriptors=rejected, buffer_allocated=bool(allocated))
+    return trace, rows
+
+
+def analyze(zrv, rst=None):
+    stream = dict(records=0, missing_frames=0, timed_frames=0,
+                  write_total_ms=0, write_max_ms=0, end_reason=None)
+    with zrv.open('rb') as source:
+        if source.seek(0, 2) < PAGE_BYTES:
+            raise ValueError('Truncated ZRV header')
+        with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if ROW.unpack_from(data)[:4] != (ZRV_MAGIC, 13, Z62_TARGET, ROW.size):
+                raise ValueError('Expected a Z62 v13 ZRV')
+            frames = {ordinal: hashlib.sha256(payload).hexdigest()
+                      for ordinal, payload in stream_frames(data, stream)}
+    trace, rows = read_trace(rst) if rst else (None, {})
+    valid_matches = {ordinal: rows[ordinal] for ordinal in frames
+                     if ordinal in rows and rows[ordinal]['capture_result'] == 0}
+    if trace and stream['end_reason'] is not None:
+        if trace['written_records'] != stream['records'] or any(
+                ordinal in rows and rows[ordinal]['capture_result'] != 0 for ordinal in frames):
+            raise ValueError('RST counters or failed captures disagree with the ZRV')
+    runs = []
+    repeated_pairs = []
+    pair_samples = Counter()
+    previous = None
+    for ordinal, digest in frames.items():
+        if previous is not None and ordinal == previous + 1 and digest == frames[previous]:
+            runs[-1].append(ordinal)
+            if trace:
+                first, second = valid_matches.get(previous), valid_matches.get(ordinal)
+                if first is None or second is None:
+                    signature = 'trace_missing'
+                else:
+                    signature = ('source_same' if first['source_sample'] == second['source_sample'] else 'source_changed')
+                    signature += '_copy_same' if first['copy_sample'] == second['copy_sample'] else '_copy_changed'
+                pair_samples[signature] += 1
+                repeated_pairs.append(dict(ordinals=[previous, ordinal], samples=signature))
+        else:
+            runs.append([ordinal])
+        previous = ordinal
+    occurrences = defaultdict(list)
+    for ordinal, digest in frames.items():
+        occurrences[digest].append(ordinal)
+    repeat_intervals = Counter(b - a for group in occurrences.values() for a, b in zip(group, group[1:]))
+    report = dict(stream=stream, valid_frames=len(frames), distinct_payloads=len(occurrences),
+                  repeated_payload_intervals=dict(sorted(repeat_intervals.items())),
+                  repeated_payload_groups=[group for group in occurrences.values() if len(group) > 1],
+                  contiguous_run_lengths=dict(sorted(Counter(map(len, runs)).items())),
+                  repeated_runs=[run for run in runs if len(run) > 1])
+    if trace:
+        report.update(trace=trace, matched_valid_frames=len(valid_matches),
+                      unpaired_valid_frames=len(frames) - len(valid_matches),
+                      repeated_pairs_by_sample=dict(pair_samples), repeated_pairs=repeated_pairs,
+                      captures=[dict(zrv_ordinal=ordinal if 1 <= ordinal <= stream['records'] else None,
+                                     payload_sha256=frames.get(ordinal), **row)
+                                for ordinal, row in rows.items()])
+    if trace and trace['version'] >= 2:
+        source_slots = Counter()
+        source_addresses = Counter()
+        previous_slot_reads = 0
+        for row in valid_matches.values():
+            slots = row['frontend_slots'][:4]
+            address = row['capture_source']
+            source_addresses[f'0x{address:08x}'] += 1
+            if address and slots.count(address) == 1:
+                slot = slots.index(address)
+                source_slots[slot] += 1
+                before = row['frontend_start']
+                if before['index_stable'] and before['index'] < 4 and slot == (before['index'] - 1) % 4:
+                    previous_slot_reads += 1
+        report['frontend'] = dict(source_addresses=dict(source_addresses),
+                                  source_slots=dict(sorted(source_slots.items())),
+                                  previous_slot_reads=previous_slot_reads,
+                                  capture_results={f'0x{code:04x}': count for code, count in sorted(
+                                      Counter(row['capture_result'] for row in rows.values()).items())})
+    if trace and trace['version'] >= 3:
+        metrics = ('event_to_capture_us', 'capture_to_dma_return_us', 'dma_call_us',
+                   'dma_return_to_nef_submit_us', 'nef_submit_to_callback_us', 'ready_to_write_us',
+                   'write_us', 'card_call_us', 'cache_clean_us')
+        timing = {}
+        for metric in metrics:
+            values = sorted(row[metric] for row in rows.values() if row[metric] is not None)
+            if values:
+                timing[metric] = dict(count=len(values), total=round(sum(values), 1),
+                                      median=median(values), p95=values[(95 * len(values) - 1) // 100],
+                                      maximum=values[-1])
+        blocked = Counter(row['slot_states'][row['slot']] for row in rows.values() if row['blocked'])
+        missing = [ordinal for ordinal in range(1, stream['records'] + 1) if ordinal not in frames]
+        captured_by_slot = Counter(row['slot'] for row in valid_matches.values())
+        report['pipeline'] = dict(timing_us=timing, blocked_by_selected_slot=dict(blocked),
+                                  captured_by_slot=dict(sorted(captured_by_slot.items())),
+                                  zrv_missing_ordinals=missing,
+                                  missing_without_trace=[ordinal for ordinal in missing if ordinal not in rows])
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('zrv', type=Path, help='ZRV clip, standalone RST trace or RVS startup diagnostic')
+    parser.add_argument('rst', nargs='?', type=Path, help='matching RST trace from the same clip')
+    args = parser.parse_args()
+    try:
+        suffix = args.zrv.suffix.lower()
+        if args.rst is None and suffix == '.rst':
+            report, rows = read_trace(args.zrv)
+            writes = Counter(row['slot'] for row in rows.values() if row.get('write_result') == 0)
+            report['successful_writes_by_slot'] = dict(sorted(writes.items()))
+        elif args.rst is None and suffix == '.bin':
+            report = read_start_diag(args.zrv)
+        else:
+            report = analyze(args.zrv, args.rst)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == '__main__':
+    main()

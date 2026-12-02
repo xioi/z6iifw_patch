@@ -59,6 +59,24 @@ def main():
                         help='post the job to the native NEF task queue at 0x103b7bc0 (Z7II-style async submit) instead of calling the wrapper inline')
     parser.add_argument('--raw12-video', action='store_true',
                         help='continuous RAW video: per-frame async NEF encode into a ZRV stream (bring-up MVP)')
+    parser.add_argument('--raw12-video-write-chunk', type=int, choices=(1048576, 2097152), default=2097152,
+                        help='maximum bytes per RAW-video file write call (default: 2097152)')
+    parser.add_argument('--raw12-video-mxic-test', action='store_true',
+                        help='record MXIC snapshots with each RAW-video card-write timing')
+    parser.add_argument('--raw12-video-hplus-table', action='store_true',
+                        help='read-only snapshot of candidate H+ mode-table index 1 and its pointed config block; does not apply MXIC settings')
+    parser.add_argument('--raw12-video-zrv13', action='store_true',
+                        help='write the Z7II-style aligned ZRV stream with Z62 metadata')
+    parser.add_argument('--raw12-video-audio', action='store_true',
+                        help='capture native stereo PCM into the ZRV13 stream')
+    parser.add_argument('--raw12-video-source-trace', action='store_true',
+                        help='export a separate RAW source timing and sample trace after recording')
+    parser.add_argument('--raw12-video-write-bench', action='store_true',
+                        help='after closing each ZRV, benchmark 256 KiB and 2 MiB card writes and store results only in RST')
+    parser.add_argument('--raw12-video-stable-phase', action='store_true',
+                        help='test the observed stable MIPU phase in 1080p29.97')
+    parser.add_argument('--raw12-video-preview-ring', action='store_true',
+                        help='test previous-slot capture in FHD and UHD movie modes through 60p')
     parser.add_argument('--nef-dump', action='store_true',
                         help='dump the original NEF job presets and codec tables after a still capture')
     parser.add_argument('--write-bench', action='store_true',
@@ -84,6 +102,24 @@ def main():
         parser.error('the RAW12 research modes are mutually exclusive')
     if args.write_bench_volume != 'auto' and not args.write_bench:
         parser.error('--write-bench-volume requires --write-bench')
+    if args.raw12_video_write_chunk != 2097152 and not args.raw12_video:
+        parser.error('--raw12-video-write-chunk requires --raw12-video')
+    if args.raw12_video_zrv13 and not args.raw12_video:
+        parser.error('--raw12-video-zrv13 requires --raw12-video')
+    if args.raw12_video_mxic_test and (not args.raw12_video or not args.raw12_video_zrv13):
+        parser.error('--raw12-video-mxic-test requires video and ZRV13')
+    if args.raw12_video_hplus_table and (not args.raw12_video or not args.raw12_video_mxic_test):
+        parser.error('--raw12-video-hplus-table requires video and MXIC diagnostics')
+    if args.raw12_video_audio and not args.raw12_video_source_trace:
+        parser.error('--raw12-video-audio requires --raw12-video-source-trace')
+    if args.raw12_video_source_trace and not args.raw12_video_zrv13:
+        parser.error('--raw12-video-source-trace requires --raw12-video-zrv13')
+    if args.raw12_video_write_bench and not args.raw12_video_source_trace:
+        parser.error('--raw12-video-write-bench requires --raw12-video-source-trace')
+    if args.raw12_video_stable_phase and not args.raw12_video_source_trace:
+        parser.error('--raw12-video-stable-phase requires --raw12-video-source-trace')
+    if args.raw12_video_preview_ring and (not args.raw12_video_source_trace or args.raw12_video_stable_phase):
+        parser.error('--raw12-video-preview-ring requires source trace and excludes stable-phase capture')
     if args.raw12_compress_crop1080 and not args.raw12_compress_single:
         parser.error('--raw12-compress-crop1080 requires --raw12-compress-single')
     if args.raw12_compress_nef_buffer and not args.raw12_compress_single:
@@ -113,6 +149,15 @@ def main():
                          raw12_compress_nef_static=args.raw12_compress_nef_static,
                          raw12_compress_nef_selftest=args.raw12_compress_nef_selftest,
                          raw12_video=args.raw12_video,
+                         raw12_video_zrv13=args.raw12_video_zrv13,
+                         raw12_video_audio=args.raw12_video_audio,
+                         raw12_video_source_trace=args.raw12_video_source_trace,
+                         raw12_video_write_bench=args.raw12_video_write_bench,
+                         raw12_video_stable_phase=args.raw12_video_stable_phase,
+                         raw12_video_preview_ring=args.raw12_video_preview_ring,
+                         raw12_video_write_chunk=args.raw12_video_write_chunk,
+                         raw12_video_mxic_test=args.raw12_video_mxic_test,
+                         raw12_video_hplus_table=args.raw12_video_hplus_table,
                          nef_dump=args.nef_dump,
                          write_bench=args.write_bench, write_bench_volume=args.write_bench_volume,
                          focus_probe=args.focus_probe, histogram=False,
@@ -143,6 +188,15 @@ def main():
                f'Z62_RAW12_COMPRESS_NATIVE={int(args.raw12_compress_native)}',
                f'Z62_RAW12_COMPRESS_ASYNC={int(args.raw12_compress_async)}',
                f'Z62_RAW12_VIDEO={int(args.raw12_video)}',
+               f'Z62_RAW12_VIDEO_ZRV13={int(args.raw12_video_zrv13)}',
+               f'Z62_RAW12_VIDEO_AUDIO={int(args.raw12_video_audio)}',
+               f'Z62_RAW12_VIDEO_SOURCE_TRACE={int(args.raw12_video_source_trace)}',
+               f'Z62_RAW12_VIDEO_WRITE_BENCH={int(args.raw12_video_write_bench)}',
+               f'Z62_RAW12_VIDEO_STABLE_PHASE={int(args.raw12_video_stable_phase)}',
+               f'Z62_RAW12_VIDEO_PREVIEW_RING={int(args.raw12_video_preview_ring)}',
+               f'Z62_RAW12_VIDEO_WRITE_CHUNK={args.raw12_video_write_chunk}',
+               f'Z62_RAW12_VIDEO_MXIC_TEST={int(args.raw12_video_mxic_test)}',
+               f'Z62_RAW12_VIDEO_HPLUS_TABLE={int(args.raw12_video_hplus_table)}',
                f'Z62_NEF_DUMP={int(args.nef_dump)}',
                f'Z62_RAW12_WRITE_BENCH={int(args.write_bench)}',
                f'Z62_RAW12_BENCH_VOLUME={ord(args.write_bench_volume) if args.write_bench_volume != "auto" else 0}',
