@@ -72,26 +72,22 @@ llvm-nm --version
 | `--evf` | 实验性 EVF 竖屏拍摄信息 | 自动启用 `--portrait` |
 | `--movie` | 实验性普通录像时长扩展 | 无，可独立构建 |
 | `--video-rotation` | 普通内录 MOV/MP4 开档锁姿并写入视频轨方向矩阵 | 无，可独立构建 |
-| `--raw12-compress-single` | 停止录像后通过 RAW block 压缩一帧，导出源 Z12、Nikon F0 码流和状态 | 与其他 RAW12 研究模式互斥；QEMU 独立逐样本验证已通过，真机原尺寸首轮未返回长度 |
-| `--raw12-compress-crop1080` | 压缩输入居中裁剪为 1920×1080，保留全帧 Z12，并导出四阶段 `C12D` 寄存器快照 | 只能与 `--raw12-compress-single` 一起使用；QEMU 已通过，真机对齐后仍返回硬件错误 |
-| `--raw12-compress-nef-buffer` | 保存并复用原厂 NEF 输入/输出缓冲执行单帧压缩 | 需先拍 12bit 压缩 NEF 建立有效缓冲；原生 12bit 作业已通过 QEMU 逐样本验证，真机尚未成功；`--raw12-compress-nef-static` 提供已捕获预设回退 |
-| `--raw12-compress-nef-selftest` | 在原厂缓冲中构造 6064×4040、全为 512 的 12bit 输入并压缩 | 需要 `--raw12-compress-nef-buffer`，与 1080p 裁剪互斥；仅用于隔离硬件路径，不是真实 RAW 录像；QEMU 已逐样本验证 |
+| `--raw12-video` | 连续 RAW 视频，默认使用 ZRV v13、音频、preview-ring 和四槽异步处理 | 无需另加 ZRV13、音频或 preview-ring 子选项；真机稳定性以对应测试结果为准 |
+| `--raw12-video-source-trace` | 将默认采集的内存 source trace 导出到单独 RST 文件 | 只控制是否落盘，不控制 trace 采集；write-bench 和 queue-trace 依赖此选项 |
+| `--raw12-video-write-bench` | 停止并关闭每段 ZRV 后测试 256 KiB / 2 MiB 写入并把结果写入 RST | 需要 `--raw12-video-source-trace`；基准写入会产生测试数据 |
+| `--raw12-video-queue-trace` | 记录每帧 ZRV 写入前后的 ready/writing 槽数量 | 需要 `--raw12-video-source-trace` |
+| `--raw12-video-write-chunk {1048576,2097152}` | 限制 RAW 视频单次文件写入调用的最大字节数 | 只与 `--raw12-video` 一起使用，默认 2 MiB |
+| `--raw12-video-mxic-test` | 只读记录 RAW 写卡时 MXIC 寄存器状态 | 只与 `--raw12-video` 一起使用，不修改 MXIC |
+| `--raw12-video-hplus-table` | 只读快照候选 H+ 模式表及其配置块 | 需要 `--raw12-video` 和 `--raw12-video-mxic-test` |
 | `--nef-dump` | 正常拍摄 NEF 后导出原厂预设、码表、LUT、完成状态、寄存器及完整封装上下文候选 | 只读诊断，不启动自定义压缩；等待上限 600 秒；上下文扫描尚待真机验收 |
 | `--write-bench` | 分别以 256 KiB、1 MiB、4 MiB 写调用测试 64 MiB，缓存维护固定为 256 KiB | 无；QEMU 三份内容已逐字节校验；不采集 RAW；真机待验证 |
 | `--write-bench-volume {auto,A,B}` | 限制基准输出卷；`auto` 依次尝试 B、A，日志记录实际卷 | 只能与 `--write-bench` 一起使用，默认 `auto` |
 | `--focus-probe` | 对焦属性和原生绘制诊断，生成 `FOCUSPROP.BIN` | 自动启用 `--portrait` |
-| `--raw12-dual-frame` | CPU 双帧诊断；真机第二帧复制超时撕裂，不再作为功能候选 | 无；保留失败诊断 |
-| `--raw12-rawout-single` | RAWOUT 写入诊断；真机中途启用未覆盖私有缓冲 | 无；不再作为功能候选 |
-| `--raw12-dma-single` | XDMAC 通道 3 与 CPU 各复制半帧，停止后导出 | 无；QEMU 及真机 1080p30 单帧已通过 |
-| `--raw12-dma-dual` | 两块独立缓冲连续捕获两帧，停止后一起导出 | 无；QEMU 及真机 1080p30 双帧已通过 |
-| `--raw12-dma-burst4` | 四个独立缓冲连续捕获四帧，停止后一起导出 | 无；真机采集/导出通过，末两帧重复；已排除 `0x1002` 替代事件并恢复 `0x1000` |
-| `--raw12-dma-stream8` | 8 个独立槽位和独立写入任务，有限 8 帧连续写入 | 无；QEMU 及真机 1080p30 已通过；不包含无限连续录像 |
-| `--raw12-dma-stream16` | 8 槽分两批写入 16 帧，保留真实事件缺口和刷新日志 | 无；SD/CFexpress B 真机写出与 DNG 通过，但有 20–22 个通知缺口及重复源帧；连续 30fps 未实现 |
 | `--no-loaded-indicator` | 关闭默认常驻的 `Custom FW: loaded` 设定菜单项 | 默认开启，适用于所有模块组合 |
 | `--output PATH` | 指定模块输出路径 | 默认 `artifacts/Z62APP.BIN` |
 | `--force` | 替换旧模块及其配置清单 | 切换配置时显式指定 |
 
-至少选择一个功能参数。`--evf` 或 `--focus-probe` 自动包含竖屏依赖，但不会自动包含录像功能。`--video-rotation` 独立于 `--movie` 和 `--portrait`，只负责视频文件方向元数据。旧版自制直方图/水平仪已确认不兼容，不提供构建开关。
+至少选择一个功能参数。`--evf` 或 `--focus-probe` 自动包含竖屏依赖，但不会自动包含录像功能。`--raw12-video` 是连续 RAW 录像的唯一构建入口，固定包含 ZRV v13、音频、preview-ring 与四槽异步处理；source trace 始终在内存中采集，只有 `--raw12-video-source-trace` 才导出 RST。已移除单帧 RAW12、采集 DMA 和自定义 RAW 压缩研究模式的构建开关。`--video-rotation` 独立于 `--movie` 和 `--portrait`，只负责视频文件方向元数据。旧版自制直方图/水平仪已确认不兼容，不提供构建开关。
 
 三档写速基准不采集 RAW，只在非录像状态执行：
 
