@@ -6,6 +6,9 @@
 #ifndef Z62_RAW12_VIDEO_WRITE_BENCH
 #define Z62_RAW12_VIDEO_WRITE_BENCH 0
 #endif
+#ifndef Z62_RAW12_VIDEO_QUEUE_TRACE
+#define Z62_RAW12_VIDEO_QUEUE_TRACE 0
+#endif
 /* Continuous RAW video MVP: capture each LiveView frame, submit it to the
  * native NEF task (0x103b7bc1, the path verified on camera for a single frame)
  * and write compressed frames through a separate card task. Frame ordinals
@@ -150,8 +153,11 @@ struct rv_source_capture {
     z62_u32 stages, slot, submit_tick, callback_tick, callback_code;
     z62_u32 write_begin, write_end, write_result, dma_begin, encoded_bytes;
     z62_u32 slot_states, slot_ordinals[2], card_ticks, clean_ticks, slot2_ordinal, slot3_ordinal;
+#if Z62_RAW12_VIDEO_QUEUE_TRACE
+    z62_u32 write_queue_before, write_queue_after;
+#endif
 };
-_Static_assert(RV_SLOTS==4 && sizeof(struct rv_source_capture)==260, "RAW source trace record size");
+_Static_assert(RV_SLOTS==4 && sizeof(struct rv_source_capture)==(Z62_RAW12_VIDEO_QUEUE_TRACE ? 268 : 260), "RAW source trace record size");
 
 #if Z62_RAW12_VIDEO_STABLE_PHASE
 static z62_u32 rv_stable_event(z62_u32 frame,z62_u32 source)
@@ -293,6 +299,9 @@ static struct rv_source_capture *rv_source_capture_begin(z62_u32 frame,z62_u32 s
     record->slot=slot;
     record->submit_tick=record->callback_tick=record->callback_code=0;
     record->write_begin=record->write_end=record->write_result=0;
+#if Z62_RAW12_VIDEO_QUEUE_TRACE
+    record->write_queue_before=record->write_queue_after=0;
+#endif
     record->dma_begin=record->encoded_bytes=record->card_ticks=record->clean_ticks=0;
     record->source=0;
     record->result=blocked_state ? 0x3309u : 0x3305u;
@@ -651,16 +660,31 @@ static z62_u32 rv_write_packet(z62_u32 slot)
     unsigned char *bytes=(unsigned char *)packet;
     for(z62_u32 i=size;i<span;++i) bytes[i]=0;
     z62_u32 depth=1;
-    for(z62_u32 i=0;i<RV_SLOTS;++i)
-        if(i!=slot && rv_state[i]==RV_READY) ++depth;
+    z62_u32 queue_before=0;
+    for(z62_u32 i=0;i<RV_SLOTS;++i) {
+        z62_u32 state=__atomic_load_n(&rv_state[i],__ATOMIC_ACQUIRE);
+        if(state==RV_READY || state==RV_WRITING) ++queue_before;
+        if(i!=slot && state==RV_READY) ++depth;
+    }
 #if Z62_RAW12_VIDEO_SOURCE_TRACE
     struct rv_source_capture *trace=rv_slot_trace[slot];
     z62_u32 card_before=rv_card_write_total_ticks, clean_before=rv_card_clean_total_ticks;
     if(trace) trace->write_begin=RH_WORD(RV_TICK);
+#if Z62_RAW12_VIDEO_QUEUE_TRACE
+    if(trace) trace->write_queue_before=queue_before;
+#endif
 #endif
     z62_u32 result=rv_write_stream_record(packet,span,ordinal,slot,depth);
 #if Z62_RAW12_VIDEO_SOURCE_TRACE
     if(trace) {
+#if Z62_RAW12_VIDEO_QUEUE_TRACE
+        z62_u32 queue_after=0;
+        for(z62_u32 i=0;i<RV_SLOTS;++i) {
+            z62_u32 state=__atomic_load_n(&rv_state[i],__ATOMIC_ACQUIRE);
+            if(state==RV_READY || state==RV_WRITING) ++queue_after;
+        }
+        trace->write_queue_after=queue_after;
+#endif
         trace->write_end=RH_WORD(RV_TICK);
         trace->write_result=result;
         trace->card_ticks=rv_card_write_total_ticks-card_before;
@@ -985,7 +1009,7 @@ static void rv_source_trace_write(void)
     if(raw12_export_exists(path)) return;
     int file=RH_CALL(0x105c1897,int,const char *,z62_u32)(path,0);
     if(file<0) return;
-    z62_u32 header[16]={0x31545352u,Z62_RAW12_VIDEO_WRITE_BENCH ? 7u : 6u,sizeof(*rv_source_trace),rv_source_trace_count,rv_source_trace_overflow,
+    z62_u32 header[16]={0x31545352u,Z62_RAW12_VIDEO_QUEUE_TRACE ? (Z62_RAW12_VIDEO_WRITE_BENCH ? 9u : 8u) : (Z62_RAW12_VIDEO_WRITE_BENCH ? 7u : 6u),sizeof(*rv_source_trace),rv_source_trace_count,rv_source_trace_overflow,
         48000000u,rv_frame_origin,rv_first_written_ordinal,rv_written,rv_produced,
         rv_dropped,rv_sample_fail,rv_file_index,rv_open_volume,rv_error,
         __atomic_load_n(&raw12_hook_frames,__ATOMIC_ACQUIRE)};

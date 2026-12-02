@@ -19,12 +19,14 @@ TRACE_CAPACITY = 512
 FRONTEND = struct.Struct('<32I')
 PIPELINE = struct.Struct('<16I')
 SLOT4_ORDINAL = struct.Struct('<I')
+QUEUE_TRACE = struct.Struct('<2I')
 BENCH_HEADER = struct.Struct('<16I')
 BENCH_RECORDS = struct.Struct('<32I')
 BENCH_MAGIC = 0x4e454257
 PIPELINE_OFFSET = ROW.size + FRONTEND.size
 TRACE_V5_BYTES = PIPELINE_OFFSET + PIPELINE.size
 TRACE_V6_BYTES = TRACE_V5_BYTES + SLOT4_ORDINAL.size
+TRACE_V8_BYTES = TRACE_V6_BYTES + QUEUE_TRACE.size
 TRACE_DMA, TRACE_SUBMIT, TRACE_CALLBACK, TRACE_WRITE, TRACE_BLOCKED = (1, 2, 4, 8, 16)
 SLOT_STATES = ('free', 'capturing', 'encoding', 'ready', 'writing')
 ALLOC_RECORD = struct.Struct('<4I')
@@ -73,7 +75,7 @@ def frontend_snapshot(words):
 
 def read_trace(path):
     with path.open('rb') as source:
-        data = source.read((TRACE_CAPACITY + 1) * TRACE_V6_BYTES + BENCH_HEADER.size + BENCH_RECORDS.size + 1)
+        data = source.read((TRACE_CAPACITY + 1) * TRACE_V8_BYTES + BENCH_HEADER.size + BENCH_RECORDS.size + 1)
     if len(data) < ROW.size:
         raise ValueError('Truncated RST header')
     header = ROW.unpack_from(data)
@@ -81,23 +83,25 @@ def read_trace(path):
     if magic != 0x31545352 or (version, row_bytes) not in (
             (1, ROW.size), (2, ROW.size + FRONTEND.size),
             (3, TRACE_V5_BYTES), (4, TRACE_V5_BYTES), (5, TRACE_V5_BYTES),
-            (6, TRACE_V6_BYTES), (7, TRACE_V6_BYTES)):
+            (6, TRACE_V6_BYTES), (7, TRACE_V6_BYTES), (8, TRACE_V8_BYTES),
+            (9, TRACE_V8_BYTES)):
         raise ValueError('Unsupported RST layout')
     trace_bytes = (count + 1) * row_bytes
     if (count > TRACE_CAPACITY or len(data) < trace_bytes
             or hz != 48000000 or header[12] >= 1000 or header[13] > 1):
         raise ValueError('Invalid RST header or length')
     bench = None
+    trailer_offset = trace_bytes
     if len(data) != trace_bytes:
-        if len(data) != trace_bytes + BENCH_HEADER.size + BENCH_RECORDS.size:
+        if len(data) != trailer_offset + BENCH_HEADER.size + BENCH_RECORDS.size:
             raise ValueError('Invalid RST trailer length')
-        bench_header = BENCH_HEADER.unpack_from(data, trace_bytes)
+        bench_header = BENCH_HEADER.unpack_from(data, trailer_offset)
         if (bench_header[0] != BENCH_MAGIC or bench_header[1:4] != (1, 16, 2)
                 or bench_header[4] != header[13] or bench_header[5] != header[12]
                 or bench_header[6] != 32 << 20 or bench_header[7] != 2 << 20
                 or bench_header[8] != 256 << 10 or bench_header[15] != (BENCH_MAGIC ^ 0xffffffff)):
             raise ValueError('Invalid write benchmark header')
-        records = BENCH_RECORDS.unpack_from(data, trace_bytes + BENCH_HEADER.size)
+        records = BENCH_RECORDS.unpack_from(data, trailer_offset + BENCH_HEADER.size)
         cases = []
         for index, offset in enumerate(range(0, len(records), 16)):
             row = records[offset:offset + 16]
@@ -115,6 +119,8 @@ def read_trace(path):
                      start_tick=bench_header[9], first_end_tick=bench_header[10],
                      last_end_tick=bench_header[11], case_results=bench_header[12:14], cases=cases)
     slot_count = 4 if version >= 6 else 3 if version >= 4 else 2
+    if version >= 8 and row_bytes != TRACE_V8_BYTES:
+        raise ValueError('Invalid RST v8+ record size')
     active_slots = slot_count
     if version >= 4:
         slots, failure = struct.unpack_from('<2I', data, ROW.size)
@@ -143,8 +149,14 @@ def read_trace(path):
              write_result, dma_begin, encoded_bytes, states, slot0, slot1,
              card_ticks, clean_ticks, slot2) = PIPELINE.unpack_from(data, offset + PIPELINE_OFFSET)
             slot_ordinals = (slot0, slot1, slot2)
-            if version == 6:
+            if version >= 6:
                 slot_ordinals += SLOT4_ORDINAL.unpack_from(data, offset + TRACE_V5_BYTES)
+            if version >= 8:
+                queue_before, queue_after = QUEUE_TRACE.unpack_from(data, offset + TRACE_V6_BYTES)
+                if queue_before > active_slots or queue_after > active_slots:
+                    raise ValueError(f'Invalid RST queue depth at notification {frame}')
+            else:
+                queue_before = queue_after = None
             slot_states = [(states >> (4 * i)) & 15 for i in range(slot_count)]
             if (stages & ~31 or slot >= active_slots or states >> (4 * active_slots)
                     or max(slot_states) >= len(SLOT_STATES)
@@ -194,7 +206,9 @@ def read_trace(path):
                        write_us=elapsed_us(write_begin, write_end) if stages & TRACE_WRITE else None,
                        card_call_us=elapsed_us(0, card_ticks) if stages & TRACE_WRITE else None,
                        cache_clean_us=elapsed_us(0, clean_ticks) if stages & TRACE_WRITE else None,
-                       write_result=write_result if stages & TRACE_WRITE else None)
+                       write_result=write_result if stages & TRACE_WRITE else None,
+                       write_queue_before=queue_before if version >= 8 and stages & TRACE_WRITE else None,
+                       write_queue_after=queue_after if version >= 8 and stages & TRACE_WRITE else None)
     trace = dict(version=version, attempts=count, attempts_over_capacity=overflow, written_records=written,
                  submitted=header[9], dropped_notifications=header[10], clip_index=header[12],
                  volume='AB'[header[13]], capture_error=header[14])
@@ -204,10 +218,24 @@ def read_trace(path):
         trace.update(active_slots=active_slots, startup_allocation_failure=failure)
     if version >= 5:
         trace['allocations'] = read_allocations(data, ROW.size + 8)
-    if version == 6 and struct.unpack_from('<I', data, 236)[0] == 0x314d4350:
+    if version >= 6 and struct.unpack_from('<I', data, 236)[0] == 0x314d4350:
         blocks, samples, partial, rejected, allocated = struct.unpack_from('<5I', data, 240)
         trace['audio'] = dict(native_blocks=blocks, pcm_sample_frames=samples,
                               partial_groups=partial, rejected_descriptors=rejected, buffer_allocated=bool(allocated))
+    if version >= 8:
+        queue_write_samples = [row for row in rows.values() if row.get('write_us') is not None]
+        buckets = {'lt_5ms': [], '5_20ms': [], '20_100ms': [], 'ge_100ms': []}
+        for row in queue_write_samples:
+            elapsed = row['write_us']
+            key = 'lt_5ms' if elapsed < 5000 else '5_20ms' if elapsed < 20000 else '20_100ms' if elapsed < 100000 else 'ge_100ms'
+            buckets[key].append(row)
+        trace['write_queue_correlation'] = {
+            key: dict(samples=len(group),
+                      before_mean=round(sum(r['write_queue_before'] for r in group) / len(group), 2),
+                      after_mean=round(sum(r['write_queue_after'] for r in group) / len(group), 2),
+                      queue_growth_samples=sum(r['write_queue_after'] > r['write_queue_before'] for r in group))
+            for key, group in buckets.items() if group
+        }
     return trace, rows
 
 

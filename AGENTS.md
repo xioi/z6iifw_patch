@@ -12,7 +12,7 @@
 
 在仓库根目录运行以下命令。
 
-构建 ZRV v13、四槽 source trace 和停录后写速基准模块：
+构建 ZRV v13、四槽 source trace、停录后写速基准及录像期写入队列关联诊断模块：
 
 ```sh
 python3 z62_extensions/tools/build.py \
@@ -20,12 +20,13 @@ python3 z62_extensions/tools/build.py \
   --raw12-video-zrv13 \
   --raw12-video-source-trace \
   --raw12-video-write-bench \
+  --raw12-video-queue-trace \
   --output artifacts/<版本目录>/Z62APP.BIN
 ```
 
 `--raw12-video-write-bench` 要求 source trace 与 ZRV13；基准结果追加到 RST，不写入 ZRV。上机前查看对应版本目录中的 README，特别是基准测试会在停录后写入测试文件及所需卡空间。
 
-只解析 RST（包括 RST v7 写速 WBEN 扩展）：
+只解析 RST（包括 RST v7 写速 WBEN 与 v8/v9 写入队列跟踪）：
 
 ```sh
 python3 tools/analyze_zrv_source.py /path/to/Z62Vxxx.RST

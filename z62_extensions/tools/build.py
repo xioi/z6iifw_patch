@@ -73,6 +73,8 @@ def main():
                         help='export a separate RAW source timing and sample trace after recording')
     parser.add_argument('--raw12-video-write-bench', action='store_true',
                         help='after closing each ZRV, benchmark 256 KiB and 2 MiB card writes and store results only in RST')
+    parser.add_argument('--raw12-video-queue-trace', action='store_true',
+                        help='record ready/writing slot counts immediately before and after every ZRV frame write')
     parser.add_argument('--raw12-video-stable-phase', action='store_true',
                         help='test the observed stable MIPU phase in 1080p29.97')
     parser.add_argument('--raw12-video-preview-ring', action='store_true',
@@ -116,6 +118,8 @@ def main():
         parser.error('--raw12-video-source-trace requires --raw12-video-zrv13')
     if args.raw12_video_write_bench and not args.raw12_video_source_trace:
         parser.error('--raw12-video-write-bench requires --raw12-video-source-trace')
+    if args.raw12_video_queue_trace and not args.raw12_video_source_trace:
+        parser.error('--raw12-video-queue-trace requires --raw12-video-source-trace')
     if args.raw12_video_stable_phase and not args.raw12_video_source_trace:
         parser.error('--raw12-video-stable-phase requires --raw12-video-source-trace')
     if args.raw12_video_preview_ring and (not args.raw12_video_source_trace or args.raw12_video_stable_phase):
@@ -153,6 +157,7 @@ def main():
                          raw12_video_audio=args.raw12_video_audio,
                          raw12_video_source_trace=args.raw12_video_source_trace,
                          raw12_video_write_bench=args.raw12_video_write_bench,
+                         raw12_video_queue_trace=args.raw12_video_queue_trace,
                          raw12_video_stable_phase=args.raw12_video_stable_phase,
                          raw12_video_preview_ring=args.raw12_video_preview_ring,
                          raw12_video_write_chunk=args.raw12_video_write_chunk,
@@ -192,6 +197,7 @@ def main():
                f'Z62_RAW12_VIDEO_AUDIO={int(args.raw12_video_audio)}',
                f'Z62_RAW12_VIDEO_SOURCE_TRACE={int(args.raw12_video_source_trace)}',
                f'Z62_RAW12_VIDEO_WRITE_BENCH={int(args.raw12_video_write_bench)}',
+               f'Z62_RAW12_VIDEO_QUEUE_TRACE={int(args.raw12_video_queue_trace)}',
                f'Z62_RAW12_VIDEO_STABLE_PHASE={int(args.raw12_video_stable_phase)}',
                f'Z62_RAW12_VIDEO_PREVIEW_RING={int(args.raw12_video_preview_ring)}',
                f'Z62_RAW12_VIDEO_WRITE_CHUNK={args.raw12_video_write_chunk}',
