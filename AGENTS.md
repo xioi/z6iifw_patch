@@ -1,0 +1,47 @@
+# 项目协作约定
+
+## 版本管理
+
+- 对多步或持续时间较长的工作，在一个可构建、可验证的阶段完成后及时创建本地 checkpoint commit，不要等到整个研究目标全部结束才提交。
+- commit 前运行 `git status --short` 和 `git diff --check`，检查 staged diff；只提交本任务相关文件。工作区可能包含用户已有修改，禁止顺手纳入、覆盖、回退或清理无关改动。
+- 构建产物若被 `.gitignore` 忽略，只有当它是任务交付物且需要版本化时才用 `git add -f` 明确加入；同时纳入对应 manifest 和测试说明。
+- 默认只创建本地 commit。未经用户明确要求，不执行 `git push`、创建/移动 tag、合并或重写历史。
+- commit 后核对 `git log -1 --oneline`、`git show --stat --summary HEAD` 和 `git status --short`，在交付说明中报告 commit ID、构建/测试状态和仍未提交的工作。
+
+## RAW 视频诊断工具
+
+在仓库根目录运行以下命令。
+
+构建 ZRV v13、四槽 source trace 和停录后写速基准模块：
+
+```sh
+python3 z62_extensions/tools/build.py \
+  --raw12-video \
+  --raw12-video-zrv13 \
+  --raw12-video-source-trace \
+  --raw12-video-write-bench \
+  --output artifacts/<版本目录>/Z62APP.BIN
+```
+
+`--raw12-video-write-bench` 要求 source trace 与 ZRV13；基准结果追加到 RST，不写入 ZRV。上机前查看对应版本目录中的 README，特别是基准测试会在停录后写入测试文件及所需卡空间。
+
+只解析 RST（包括 RST v7 写速 WBEN 扩展）：
+
+```sh
+python3 tools/analyze_zrv_source.py /path/to/Z62Vxxx.RST
+```
+
+配对分析 ZRV 与 RST：
+
+```sh
+python3 tools/analyze_zrv_source.py /path/to/Z62Vxxx.ZRV /path/to/Z62Vxxx.RST
+```
+
+解析器输出可较大；只需总结指标时，可从 Python 导入 `analyze` 和 `read_trace` 并选取字段打印，避免直接倾倒所有逐帧记录。
+
+## 修改后的基本验证
+
+- Python 工具修改后运行 `python3 -m py_compile <修改的.py文件>`。
+- C 模块修改后使用对应 `z62_extensions/tools/build.py` 选项实际构建，不以静态检查代替构建。
+- 运行 `git diff --check`；如果项目存在覆盖本次代码的自动化测试，再运行相应测试。
+- 构建成功不等同于真机验证。没有真机结果时明确注明待测，不声称已验证相机稳定性或性能提升。
