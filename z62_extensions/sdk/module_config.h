@@ -175,12 +175,14 @@ static void module_config_worker(void *ignored)
 #endif
 #endif
             if(!z62_menu_prepare_rows(&module_config_menu,rows,count)) {
-                z62_menu_publish_rows(&module_config_menu,count);
 #if Z62_RAW12_VIDEO
-                const z62_u32 raw_row=MODULE_CONFIG_RAW_MENU_ROW;
-                module_config_menu.rows[raw_row][5]=module_config_raw_value();
-                if(module_config_prepare_choice()) module_config_menu.rows[raw_row][1]=(z62_u32)module_config_callback;
+                if(module_config_prepare_choice()) {
+                    MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(10u);
+                    continue;
+                }
+                module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=module_config_raw_value();
 #endif
+                z62_menu_publish_rows(&module_config_menu,count);
                 module_config_installed=1;
             }
         }
