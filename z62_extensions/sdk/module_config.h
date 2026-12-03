@@ -86,8 +86,14 @@ static void module_config_choice_init(const z62_u32 *page)
     MODULE_CONFIG_CALL(0x1063de25u,void,const z62_u32 *,z62_u32,z62_u32)(page,id,1);
 }
 
+static z62_u32 module_config_prepare_choice(void);
+
 static z62_u32 module_config_show_choice(void)
 {
+    if(!module_config_choice_ready) {
+        if(module_config_prepare_choice()) return 1;
+        module_config_choice_ready=1;
+    }
     volatile z62_u32 *page=(volatile z62_u32 *)MODULE_CONFIG_PAGE;
     if(page[0]!=2) return 1;
     page[4]=(z62_u32)module_config_choice_page.callbacks;
@@ -190,37 +196,11 @@ static void module_config_worker(void *ignored)
 #endif
 #endif
             if(!z62_menu_prepare_rows(&module_config_menu,rows,count)) {
-#if Z62_RAW12_VIDEO
-                module_config_choice_ready=module_config_prepare_choice()==0;
-                if(module_config_choice_ready)
-                    module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=module_config_raw_value();
-#if Z62_WITH_LOADED_INDICATOR
-                z62_menu_publish_rows(&module_config_menu,module_config_choice_ready ? 2u : 1u);
-                module_config_installed=1;
-#else
-                if(module_config_choice_ready) {
-                    z62_menu_publish_rows(&module_config_menu,1u);
-                    module_config_installed=1;
-                }
-#endif
-#else
                 z62_menu_publish_rows(&module_config_menu,count);
                 module_config_installed=1;
-#endif
             }
         }
-#if Z62_RAW12_VIDEO
-        if(module_config_installed && !module_config_choice_ready && module_config_prepare_choice()==0) {
-            module_config_choice_ready=1;
-            module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=module_config_raw_value();
-            z62_menu_publish_rows(&module_config_menu,2u);
-        }
-#endif
-#if Z62_RAW12_VIDEO
-        MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(module_config_installed && module_config_choice_ready ? 100u : 10u);
-#else
         MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(module_config_installed ? 100u : 10u);
-#endif
     }
 }
 
