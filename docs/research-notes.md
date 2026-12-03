@@ -979,7 +979,7 @@ HLP2 的 `applied=0` 与本只读模块行为相符，表示未调用配置复�
 
 #### Z6II RAW 录像菜单二级选项页地址调查
 
-RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。目前根菜单回调已经确认触发，但 `0xB18545FC` 没有可靠的 Z6II RAM 映射；Z6II ROM 中虽存在 `0x123F6230` 起的连续 descriptor 序列，尚未证明具体条目由运行时 choice 页查找器选中。映射器的字节片段命中也不等于函数入口或 ABI 对应，不能直接替换调用地址或放宽校验。下一步需用可靠的 Z6II 函数边界和调用点完成静态路径，或获取原厂 choice 页指针及邻接结构的真机快照，再决定测试模块实现。
+RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。定点反汇编已确认 Z6II `0x10620CCF` 是页查找器，与 Z7II `0x1061DAAF` 完整匹配；setup 路径把对象 `+0x16` 经 `0x1061DC8C` 转换后作为 kind 2 的页索引，结果存入对象 `+8`。同时确认 `0x1063DD8B` 不是导航函数入口，邻近 dispatcher `0x1063DDA4` 接收事件码并按 `0x435–0x43E` 分发，不能直接用 `(2,page_id)` 调用替代。全量 Ghidra 分析因无有效进展已停止；choice descriptor 消费关系、运行时索引表和 RAW 子页事件/返回生命周期仍未闭环，因此不改 C 菜单实现、不生成猜测版测试固件。
 
 #### Z7II ZRV 流式格式与码流兼容性
 
