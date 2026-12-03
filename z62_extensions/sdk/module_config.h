@@ -86,14 +86,9 @@ static void module_config_choice_init(const z62_u32 *page)
 static z62_u32 module_config_open_raw(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
 {
     (void)a; (void)b; (void)c; (void)d;
-    volatile z62_u32 *page=(volatile z62_u32 *)MODULE_CONFIG_PAGE;
-    if(page[0]) return 0;
-    page[1]=*(volatile z62_u32 *)(MODULE_CONFIG_SETUP_PAGE+4u);
-    page[4]=(z62_u32)module_config_choice_page.callbacks;
-    page[10]=(z62_u32)module_config_choice_page.header;
-    __asm__ volatile("dmb sy" ::: "memory");
-    page[0]=2;
-    MODULE_CONFIG_CALL(0x1063dd8bu,void,z62_u32,z62_u32)(2,0);
+    if(*(volatile z62_u32 *)MODULE_CONFIG_PAGE==2 &&
+       *(volatile z62_u32 *)(MODULE_CONFIG_PAGE+0x28u)==(z62_u32)module_config_choice_page.header)
+        MODULE_CONFIG_CALL(0x1063dd8bu,void,z62_u32,z62_u32)(2,0);
     return 0;
 }
 
@@ -134,6 +129,11 @@ static z62_u32 module_config_prepare_choice(void)
     module_config_choice_page.header[5]=stock[5];
     for(z62_u32 i=1;i<5;++i) module_config_choice_page.callbacks[i]=stock_callbacks[i];
     module_config_choice_page.callbacks[0]=(z62_u32)module_config_choice_init;
+    page[1]=*(volatile z62_u32 *)(MODULE_CONFIG_SETUP_PAGE+4u);
+    page[4]=(z62_u32)module_config_choice_page.callbacks;
+    page[10]=(z62_u32)module_config_choice_page.header;
+    __asm__ volatile("dmb sy" ::: "memory");
+    page[0]=2;
     return 0;
 }
 #endif
