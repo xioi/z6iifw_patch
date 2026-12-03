@@ -2,6 +2,7 @@
 #ifndef Z62_RAW12_HOOK_ONLY_H
 #define Z62_RAW12_HOOK_ONLY_H
 #include "z62.h"
+#include "user_config.h"
 
 #ifndef Z62_RAW12_VIDEO
 #define Z62_RAW12_VIDEO 0
@@ -43,6 +44,7 @@
 #define RH_MIPU_SLOT 0xc1801ed4u
 #define RH_MOVIE_ACTIVE 0xc18117a8u
 #define RH_TICK 0x04266008u
+#define RH_RAW12_CONFIG_KEY 0x5a620100u
 
 #if Z62_RAW12_VIDEO
 #define RV_SOURCE_EVENT_COUNT 8u
@@ -361,7 +363,14 @@ static void raw12_hook_worker(void *ignored)
             ++raw12_hook_installs;
         }
 #if Z62_RAW12_VIDEO || Z62_NEF_DUMP || Z62_RAW12_WRITE_BENCH
-        if(RH_WORD(RH_MIPU_SLOT)==(z62_u32)raw12_hook_event) raw12_capture_step();
+        if(RH_WORD(RH_MIPU_SLOT)==(z62_u32)raw12_hook_event) {
+#if Z62_RAW12_VIDEO
+            if(z62_user_config_get(RH_RAW12_CONFIG_KEY,1u)) raw12_capture_step();
+            else if(RH_BYTE(RH_MOVIE_ACTIVE)!=1u) rv_start_attempted=0;
+#else
+            raw12_capture_step();
+#endif
+        }
 #endif
         z62_u32 delay=10;
 #if Z62_RAW12_VIDEO
