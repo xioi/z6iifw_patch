@@ -979,7 +979,7 @@ HLP2 的 `applied=0` 与本只读模块行为相符，表示未调用配置复�
 
 #### Z6II RAW 录像菜单二级选项页地址调查
 
-RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。定点反汇编已确认 Z6II `0x10620CCF` 是页查找器，与 Z7II `0x1061DAAF` 完整匹配；setup 路径把对象 `+0x16` 经 `0x1061DC8C` 转换后作为 kind 2 的页索引，结果存入对象 `+8`。同时确认 `0x1063DD8B` 不是导航函数入口，邻近 dispatcher `0x1063DDA4` 接收事件码并按 `0x435–0x43E` 分发，不能直接用 `(2,page_id)` 调用替代。全量 Ghidra 分析因无有效进展已停止；choice descriptor 消费关系、运行时索引表和 RAW 子页事件/返回生命周期仍未闭环，因此不改 C 菜单实现、不生成猜测版测试固件。
+RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。进一步确认原厂 setup 通过 `0x1063D8D3(kind=2,index)` 打开页面；该 helper 执行完整父/子对象替换、初始化与恢复，不是可裸调用的跳页 API。索引表 `0xC2033520` 只有 RAM literal 引用，值需在安全时机读取；当前 `build.py` 固定构建 `extensions.c`，没有已确认的通用菜单对象快照 ABI。专题报告补充了仅用 HMP/调试器定位稳定表和原厂 Yes/No 页面对象的阶段门槛；在运行时对象定位前不添加猜测性解引用，不修改菜单源码或生成测试固件。
 
 #### Z7II ZRV 流式格式与码流兼容性
 
