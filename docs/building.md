@@ -83,11 +83,16 @@ llvm-nm --version
 | `--write-bench` | 分别以 256 KiB、1 MiB、4 MiB 写调用测试 64 MiB，缓存维护固定为 256 KiB | 无；QEMU 三份内容已逐字节校验；不采集 RAW；真机待验证 |
 | `--write-bench-volume {auto,A,B}` | 限制基准输出卷；`auto` 依次尝试 B、A，日志记录实际卷 | 只能与 `--write-bench` 一起使用，默认 `auto` |
 | `--focus-probe` | 对焦属性和原生绘制诊断，生成 `FOCUSPROP.BIN` | 自动启用 `--portrait` |
-| `--no-loaded-indicator` | 关闭默认常驻的 `Custom FW: loaded` 设定菜单项 | 默认开启，适用于所有模块组合 |
+| `--no-loaded-indicator` | 关闭非竖屏配置服务中的 `hacked by imjiong` 设定菜单行 | 默认开启 |
+| `--no-module-config` | 关闭非竖屏配置服务菜单行/初始化；SDK 配置读写 API 仍可由其他功能使用 | 默认开启 |
 | `--output PATH` | 指定模块输出路径 | 默认 `artifacts/Z62APP.BIN` |
 | `--force` | 替换旧模块及其配置清单 | 切换配置时显式指定 |
 
-至少选择一个功能参数。`--evf` 或 `--focus-probe` 自动包含竖屏依赖，但不会自动包含录像功能。`--raw12-video` 是连续 RAW 录像的唯一构建入口，固定包含 ZRV v13、音频、preview-ring 与四槽异步处理；source trace 始终在内存中采集，只有 `--raw12-video-source-trace` 才导出 RST。已移除单帧 RAW12、采集 DMA 和自定义 RAW 压缩研究模式的构建开关。`--video-rotation` 独立于 `--movie` 和 `--portrait`，只负责视频文件方向元数据。旧版自制直方图/水平仪已确认不兼容，不提供构建开关。
+共享配置 API 是模块的默认配置后端。其他模块可包含 `sdk/user_config.h`，用 `z62_user_config_get(key, fallback)` 读取、`z62_user_config_set(key, value)` 写入 32 个持久化键值；批量写入可用 `z62_user_config_set_many(keys, values, count)`。键由模块自行分配且必须非零，配置记录写入相机 SD 卷上的 `Z62MOD.CFG`，包含版本与校验。竖屏 UI 的设置也使用此后端，并使用 `0x5a620000` 起始的保留键区；不读取或迁移旧 `Z62APP.CFG`。`Z62_USER_CONFIG_OK` 表示写入成功，零键、槽位不足和文件写入错误返回非成功值。
+
+默认非竖屏构建在原厂「设定」根菜单挂入 `hacked by imjiong` 与 `Module config: ready` 状态行。竖屏构建复用相同 API/文件，但不再创建第二个菜单发布任务，避免和竖屏根菜单争用；因此竖屏组合不显示这两行状态提示。`--no-module-config` 关闭服务菜单入口/初始化，SDK 读写 API 仍可用于其他功能。持久化行为和相机菜单显示仍需真机验证。
+
+默认开启共享配置服务，因此无需附加功能参数也能构建默认模块；使用 `--no-module-config` 时需至少选择一个其他功能。`--evf` 或 `--focus-probe` 自动包含竖屏依赖，但不会自动包含录像功能。`--raw12-video` 是连续 RAW 录像的唯一构建入口，固定包含 ZRV v13、音频、preview-ring 与四槽异步处理；source trace 始终在内存中采集，只有 `--raw12-video-source-trace` 才导出 RST。已移除单帧 RAW12、采集 DMA 和自定义 RAW 压缩研究模式的构建开关。`--video-rotation` 独立于 `--movie` 和 `--portrait`，只负责视频文件方向元数据。旧版自制直方图/水平仪已确认不兼容，不提供构建开关。
 
 三档写速基准不采集 RAW，只在非录像状态执行：
 

@@ -14,8 +14,9 @@
 
 ### 加载状态提示
 
-- 默认在设定菜单中常驻显示 `Custom FW: loaded`，用于确认自定义模块已加载。
-- 构建时可通过 `--no-loaded-indicator` 关闭；不需要依赖实验文件是否生成来判断加载状态。
+- 默认配置服务在非竖屏构建的原厂「设定」根菜单增加 `hacked by imjiong` 与 `Module config: ready` 两行，用于确认服务已加载。
+- 竖屏构建复用同一共享配置存储与 API，不启动第二个根菜单发布任务，避免与竖屏菜单竞争。
+- 构建时可用 `--no-loaded-indicator` 隐藏加载提示行，或用 `--no-module-config` 关闭服务菜单入口；共享配置 API 默认作为模块 SDK 配置后端使用。
 
 ### 竖屏 UI
 

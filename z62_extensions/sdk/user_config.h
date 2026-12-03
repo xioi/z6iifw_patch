@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef Z62_USER_CONFIG_H
+#define Z62_USER_CONFIG_H
+#include "z62.h"
+
+#define Z62_USER_CONFIG_MAGIC 0x314d435au
+#define Z62_USER_CONFIG_VERSION 1u
+#define Z62_USER_CONFIG_SLOTS 32u
+#define Z62_USER_CONFIG_OK 0x043a0080u
+#define Z62_USER_CONFIG_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))
+
+void __aeabi_memcpy4(void *dst,const void *src,z62_u32 size)
+{
+    ((void *(*)(void *,const void *,z62_u32))0x1035d254u)(dst,src,size);
+}
+
+void __aeabi_memcpy8(void *dst,const void *src,z62_u32 size)
+    __attribute__((alias("__aeabi_memcpy4")));
+
+struct z62_user_config_record {
+    z62_u32 magic;
+    z62_u32 version;
+    z62_u32 slots;
+    z62_u32 checksum;
+    z62_u32 keys[Z62_USER_CONFIG_SLOTS];
+    z62_u32 values[Z62_USER_CONFIG_SLOTS];
+};
+
+static struct z62_user_config_record z62_user_config_data;
+static z62_u32 z62_user_config_loaded;
+static z62_u32 z62_user_config_status;
+
+static inline z62_u32 z62_user_config_checksum(const struct z62_user_config_record *record)
+{
+    z62_u32 value=0x9e3779b9u;
+    for(z62_u32 i=0;i<3u;++i) value=((value<<5)|(value>>27))^((const z62_u32 *)record)[i];
+    for(z62_u32 i=0;i<Z62_USER_CONFIG_SLOTS;++i)
+        value=((value<<5)|(value>>27))^record->keys[i];
+    for(z62_u32 i=0;i<Z62_USER_CONFIG_SLOTS;++i)
+        value=((value<<5)|(value>>27))^record->values[i];
+    return value;
+}
+
+static inline void z62_user_config_defaults(void)
+{
+    z62_user_config_data.magic=Z62_USER_CONFIG_MAGIC;
+    z62_user_config_data.version=Z62_USER_CONFIG_VERSION;
+    z62_user_config_data.slots=Z62_USER_CONFIG_SLOTS;
+    z62_user_config_data.checksum=0;
+    for(z62_u32 i=0;i<Z62_USER_CONFIG_SLOTS;++i) {
+        z62_user_config_data.keys[i]=0;
+        z62_user_config_data.values[i]=0;
+    }
+    z62_user_config_data.checksum=z62_user_config_checksum(&z62_user_config_data);
+}
+
+static inline void z62_user_config_load(void)
+{
+    if(z62_user_config_loaded) return;
+    z62_user_config_loaded=1;
+    z62_user_config_status=0;
+    z62_user_config_defaults();
+    z62_u32 file[10],actual=0;
+    _Alignas(64) z62_u32 raw[(sizeof(z62_user_config_data)+4u+3u)/4u];
+    for(z62_u32 i=0;i<10u;++i) ((volatile z62_u32 *)file)[i]=0;
+    for(z62_u32 i=0;i<(sizeof(raw)/sizeof(raw[0]));++i) raw[i]=0;
+    Z62_USER_CONFIG_CALL(0x104d67a5u,void,z62_u32 *,const char *)(file,"B:\\Z62MOD.CFG");
+    if(Z62_USER_CONFIG_CALL(0x104d67a9u,z62_u32,z62_u32 *,z62_u32,z62_u32)(file,0,0)!=Z62_USER_CONFIG_OK)
+        return;
+    z62_u32 size=file[6],result=1;
+    if(size==sizeof(z62_user_config_data) && file[7]==0) {
+        struct { z62_u32 kind; void *buffer; z62_u32 capacity; } request={1,raw,size+1u};
+        Z62_USER_CONFIG_CALL(0x1034bde9u,void,void *,z62_u32)(raw,sizeof(raw));
+        result=Z62_USER_CONFIG_CALL(0x104d6927u,z62_u32,z62_u32 *,void *,z62_u32,z62_u32 *)(file,&request,size+1u,&actual);
+        Z62_USER_CONFIG_CALL(0x1034bde9u,void,void *,z62_u32)(raw,sizeof(raw));
+    }
+    z62_u32 closed=Z62_USER_CONFIG_CALL(0x104d6835u,z62_u32,z62_u32 *)(file);
+    struct z62_user_config_record loaded;
+    for(z62_u32 i=0;i<sizeof(loaded)/4u;++i) ((z62_u32 *)&loaded)[i]=raw[i];
+    if(result!=Z62_USER_CONFIG_OK || closed!=Z62_USER_CONFIG_OK || actual!=sizeof(loaded) ||
+       loaded.magic!=Z62_USER_CONFIG_MAGIC ||
+       loaded.version!=Z62_USER_CONFIG_VERSION ||
+       loaded.slots!=Z62_USER_CONFIG_SLOTS ||
+       loaded.checksum!=z62_user_config_checksum(&loaded)) {
+        z62_user_config_defaults();
+        z62_user_config_status=1;
+    } else {
+        z62_user_config_data=loaded;
+    }
+}
+
+static inline z62_u32 z62_user_config_get(z62_u32 key,z62_u32 fallback)
+{
+    if(!key) return fallback;
+    z62_user_config_load();
+    for(z62_u32 i=0;i<Z62_USER_CONFIG_SLOTS;++i)
+        if(z62_user_config_data.keys[i]==key) return z62_user_config_data.values[i];
+    return fallback;
+}
+
+static inline z62_u32 z62_user_config_set_many(const z62_u32 *keys,const z62_u32 *values,z62_u32 count)
+{
+    if(!keys || !values || !count || count>Z62_USER_CONFIG_SLOTS) return 1;
+    z62_user_config_load();
+    struct z62_user_config_record updated=z62_user_config_data;
+    for(z62_u32 item=0;item<count;++item) {
+        if(!keys[item]) return 1;
+        z62_u32 slot=Z62_USER_CONFIG_SLOTS;
+        for(z62_u32 i=0;i<Z62_USER_CONFIG_SLOTS;++i) {
+            if(updated.keys[i]==keys[item]) { slot=i; break; }
+            if(!updated.keys[i] && slot==Z62_USER_CONFIG_SLOTS) slot=i;
+        }
+        if(slot==Z62_USER_CONFIG_SLOTS) return 2;
+        updated.keys[slot]=keys[item];
+        updated.values[slot]=values[item];
+    }
+    updated.checksum=z62_user_config_checksum(&updated);
+    int opened=Z62_USER_CONFIG_CALL(0x105c1897u,int,const char *,z62_u32)("B:\\Z62MOD.CFG",0);
+    if(opened<0) return (z62_u32)opened;
+    struct { z62_u32 kind; void *buffer; z62_u32 capacity; } request={1,&updated,sizeof(updated)};
+    Z62_USER_CONFIG_CALL(0x1034bdadu,void,void *,z62_u32)(&updated,sizeof(updated));
+    z62_u32 actual=0;
+    z62_u32 result=Z62_USER_CONFIG_CALL(0x105c17e5u,z62_u32,int,void *,z62_u32,z62_u32 *)(opened,&request,sizeof(updated),&actual);
+    z62_u32 closed=Z62_USER_CONFIG_CALL(0x105c1749u,z62_u32,int)(opened);
+    if(result) return result;
+    if(closed) return closed;
+    if(actual!=sizeof(updated)) return 3;
+    z62_user_config_data=updated;
+    Z62_USER_CONFIG_CALL(0x1034bdadu,void,void *,z62_u32)(&z62_user_config_data,sizeof(z62_user_config_data));
+    z62_user_config_status=0;
+    return Z62_USER_CONFIG_OK;
+}
+
+static inline z62_u32 z62_user_config_set(z62_u32 key,z62_u32 value)
+{
+    return z62_user_config_set_many(&key,&value,1);
+}
+
+static inline z62_u32 z62_user_config_last_status(void)
+{
+    return z62_user_config_status;
+}
+
+#endif

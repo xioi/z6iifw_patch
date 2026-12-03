@@ -45,13 +45,15 @@ def main():
                         help='enable focus diagnostics; implies --portrait')
     parser.add_argument('--output', type=Path, default=Path('artifacts/Z62APP.BIN'),
                         help='module output path (default: %(default)s)')
+    parser.add_argument('--no-module-config', action='store_true',
+                        help='disable the shared module-config menu service (the config API remains available)')
     parser.add_argument('--no-loaded-indicator', action='store_true',
-                        help='disable the persistent Custom FW loaded menu item')
+                        help='disable the persistent hacked by imjiong setup-menu row')
     parser.add_argument('--force', action='store_true',
                         help='replace the previous module and configuration manifest')
     args = parser.parse_args()
 
-    if not (args.portrait or args.evf or args.movie or args.video_rotation or args.nef_dump or args.write_bench or args.focus_probe or args.raw12_video):
+    if not (args.portrait or args.evf or args.movie or args.video_rotation or args.nef_dump or args.write_bench or args.focus_probe or args.raw12_video or not args.no_module_config):
         parser.error('select at least one feature')
     if (args.nef_dump+args.write_bench+args.raw12_video)>1:
         parser.error('RAW12 video, NEF dump and write-bench modes are mutually exclusive')
@@ -82,11 +84,13 @@ def main():
                          nef_dump=args.nef_dump,
                          write_bench=args.write_bench, write_bench_volume=args.write_bench_volume,
                          focus_probe=args.focus_probe, histogram=False,
-                         loaded_indicator=not args.no_loaded_indicator)
+                         module_config=not args.no_module_config,
+                         loaded_indicator=not args.no_loaded_indicator and not args.no_module_config)
     raw12_hook = args.nef_dump or args.write_bench or args.raw12_video
     raw12_export = args.nef_dump or args.write_bench
     defines = [f'Z62_WITH_PORTRAIT={int(portrait)}',
-               f'Z62_WITH_LOADED_INDICATOR={int(not args.no_loaded_indicator)}',
+               f'Z62_WITH_LOADED_INDICATOR={int(not args.no_loaded_indicator and not args.no_module_config)}',
+               f'Z62_WITH_MODULE_CONFIG={int(not args.no_module_config)}',
                f'Z62_WITH_MOVIE={int(args.movie)}',
                f'Z62_WITH_MOVIE_ROTATION={int(args.video_rotation)}',
                f'Z62_WITH_RAW12_HOOK_ONLY={int(raw12_hook)}',

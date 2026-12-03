@@ -4,6 +4,9 @@
 #define Z62_MENU_SLOT 255u /* Grid labels use slots 250 through 254. */
 #include "menu.h"
 #include "menu_locale.h"
+#if Z62_WITH_MODULE_CONFIG
+#include "module_config.h"
+#endif
 
 #ifdef Z62_JPEG_PRE_CAPTURE
 static z62_u32 open_jpeg_menu(z62_u32,z62_u32,z62_u32,z62_u32);
