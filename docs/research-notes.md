@@ -979,7 +979,7 @@ HLP2 的 `applied=0` 与本只读模块行为相符，表示未调用配置复�
 
 #### Z6II RAW 录像菜单二级选项页地址调查
 
-RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。进一步确认原厂 setup 通过 `0x1063D8D3(kind=2,index)` 打开页面；该 helper 执行完整父/子对象替换、初始化与恢复，不是可裸调用的跳页 API。索引表 `0xC2033520` 只有 RAM literal 引用，值需在安全时机读取；当前 `build.py` 固定构建 `extensions.c`，没有已确认的通用菜单对象快照 ABI。专题报告补充了仅用 HMP/调试器定位稳定表和原厂 Yes/No 页面对象的阶段门槛；在运行时对象定位前不添加猜测性解引用，不修改菜单源码或生成测试固件。
+RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。进一步确认原厂 setup 通过 `0x1063D8D3(kind=2,index)` 打开页面；该 helper 执行完整父/子对象替换、初始化与恢复，不是可裸调用的跳页 API。MPD v1 真机 RST/RSS 完整，60 秒内 `0xC2033520` 的 8 个 halfword 全零且稳定；这只说明后台采样窗口的值，尚无证据表明当时处于原厂 Yes/No 页。运行时页面对象仍待成对快照确认，因此不改 C 菜单实现、不生成猜测版页面模块。详见专题报告的诊断记录和复测条件。
 
 #### Z7II ZRV 流式格式与码流兼容性
 
