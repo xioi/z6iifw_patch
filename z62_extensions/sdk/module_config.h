@@ -13,7 +13,7 @@
 #define MODULE_CONFIG_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))
 #define Z62_RAW12_CONFIG_KEY 0x5a620100u
 
-#if Z62_RAW12_VIDEO && !Z62_WITH_PORTRAIT
+#if Z62_RAW12_VIDEO
 #define MODULE_CONFIG_PAGE 0xc2b9722cu
 #define MODULE_CONFIG_PAGE_WORDS 11u
 #define MODULE_CONFIG_EVENTS 16u
@@ -29,14 +29,12 @@ static struct {
 #endif
 
 #if Z62_WITH_MODULE_CONFIG
-#if !Z62_WITH_PORTRAIT
 static struct z62_menu_storage module_config_menu;
 static z62_u32 module_config_installed;
 static z62_u32 module_config_task[8];
 static unsigned char module_config_descriptor[28];
-#endif
 
-#if Z62_RAW12_VIDEO && !Z62_WITH_PORTRAIT
+#if Z62_RAW12_VIDEO
 static z62_u32 module_config_raw_enabled(void)
 {
     return z62_user_config_get(Z62_RAW12_CONFIG_KEY,1u)!=0;
@@ -140,7 +138,6 @@ static z62_u32 module_config_prepare_choice(void)
 }
 #endif
 
-#if !Z62_WITH_PORTRAIT
 static z62_u32 module_config_callback(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
 {
     (void)a; (void)b; (void)c; (void)d;
@@ -204,6 +201,5 @@ static z62_u32 module_config_install(void)
     if(MODULE_CONFIG_CALL(0x1035c987u,int,void *)(module_config_task)) return 2;
     return 0;
 }
-#endif
 #endif
 #endif

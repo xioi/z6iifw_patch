@@ -75,7 +75,7 @@ z62_u32 z62_main(const struct z62_api *api)
 #if Z62_WITH_MOVIE_ROTATION
     movie_rot_install();
 #endif
-#if Z62_WITH_MODULE_CONFIG && !Z62_WITH_PORTRAIT
+#if Z62_WITH_MODULE_CONFIG
     z62_u32 module_config_result=module_config_install();
     if(module_config_result) return 16+module_config_result;
 #endif
