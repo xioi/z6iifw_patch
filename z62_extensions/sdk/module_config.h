@@ -31,6 +31,9 @@ static struct {
 #if Z62_WITH_MODULE_CONFIG
 static struct z62_menu_storage module_config_menu;
 static z62_u32 module_config_installed;
+#if Z62_RAW12_VIDEO
+static z62_u32 module_config_choice_ready;
+#endif
 static z62_u32 module_config_task[8];
 static unsigned char module_config_descriptor[28];
 
@@ -138,12 +141,13 @@ static z62_u32 module_config_prepare_choice(void)
 }
 #endif
 
+#if !Z62_RAW12_VIDEO || Z62_WITH_LOADED_INDICATOR
 static z62_u32 module_config_callback(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
 {
     (void)a; (void)b; (void)c; (void)d;
     return 0;
 }
-
+#endif
 
 static void module_config_worker(void *ignored)
 {
@@ -156,12 +160,13 @@ static void module_config_worker(void *ignored)
                 {"hacked by imjiong",module_config_callback,0xd7},
                 {"RAW video recording",module_config_open_raw,module_config_raw_value()}
             };
+            const z62_u32 count=2;
 #else
             const struct z62_menu_row rows[1]={
                 {"RAW video recording",module_config_open_raw,module_config_raw_value()}
             };
+            const z62_u32 count=1;
 #endif
-            const z62_u32 count=Z62_WITH_LOADED_INDICATOR ? 2u : 1u;
 #else
 #if Z62_WITH_LOADED_INDICATOR
             const struct z62_menu_row rows[2]={
@@ -176,17 +181,36 @@ static void module_config_worker(void *ignored)
 #endif
             if(!z62_menu_prepare_rows(&module_config_menu,rows,count)) {
 #if Z62_RAW12_VIDEO
-                if(module_config_prepare_choice()) {
-                    MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(10u);
-                    continue;
+                module_config_choice_ready=module_config_prepare_choice()==0;
+                if(module_config_choice_ready)
+                    module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=module_config_raw_value();
+#if Z62_WITH_LOADED_INDICATOR
+                z62_menu_publish_rows(&module_config_menu,module_config_choice_ready ? 2u : 1u);
+                module_config_installed=1;
+#else
+                if(module_config_choice_ready) {
+                    z62_menu_publish_rows(&module_config_menu,1u);
+                    module_config_installed=1;
                 }
-                module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=module_config_raw_value();
 #endif
+#else
                 z62_menu_publish_rows(&module_config_menu,count);
                 module_config_installed=1;
+#endif
             }
         }
+#if Z62_RAW12_VIDEO
+        if(module_config_installed && !module_config_choice_ready && module_config_prepare_choice()==0) {
+            module_config_choice_ready=1;
+            module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=module_config_raw_value();
+            z62_menu_publish_rows(&module_config_menu,2u);
+        }
+#endif
+#if Z62_RAW12_VIDEO
+        MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(module_config_installed && module_config_choice_ready ? 100u : 10u);
+#else
         MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(module_config_installed ? 100u : 10u);
+#endif
     }
 }
 
