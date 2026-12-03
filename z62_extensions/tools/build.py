@@ -45,6 +45,8 @@ def main():
                         help='enable focus diagnostics; implies --portrait')
     parser.add_argument('--output', type=Path, default=Path('artifacts/Z62APP.BIN'),
                         help='module output path (default: %(default)s)')
+    parser.add_argument('--menu-page-diag', action='store_true',
+                        help='read-only sample the Z6II setup page-index table and write MPD RST')
     parser.add_argument('--no-module-config', action='store_true',
                         help='disable the shared module-config menu service (the config API remains available)')
     parser.add_argument('--no-loaded-indicator', action='store_true',
@@ -53,10 +55,12 @@ def main():
                         help='replace the previous module and configuration manifest')
     args = parser.parse_args()
 
-    if not (args.portrait or args.evf or args.movie or args.video_rotation or args.nef_dump or args.write_bench or args.focus_probe or args.raw12_video or not args.no_module_config):
+    if not (args.portrait or args.evf or args.movie or args.video_rotation or args.nef_dump or args.write_bench or args.focus_probe or args.raw12_video or args.menu_page_diag or not args.no_module_config):
         parser.error('select at least one feature')
-    if (args.nef_dump+args.write_bench+args.raw12_video)>1:
-        parser.error('RAW12 video, NEF dump and write-bench modes are mutually exclusive')
+    if (args.nef_dump+args.write_bench+args.raw12_video+args.menu_page_diag)>1:
+        parser.error('RAW12 video, NEF dump, write-bench and menu-page diagnostics are mutually exclusive')
+    if args.menu_page_diag and (args.portrait or args.evf or args.movie or args.video_rotation or args.focus_probe):
+        parser.error('--menu-page-diag must be built without UI, movie or focus hooks')
     if args.write_bench_volume != 'auto' and not args.write_bench:
         parser.error('--write-bench-volume requires --write-bench')
     if args.raw12_video_write_chunk != 2097152 and not args.raw12_video:
@@ -83,7 +87,7 @@ def main():
                          raw12_video_hplus_table=args.raw12_video_hplus_table,
                          nef_dump=args.nef_dump,
                          write_bench=args.write_bench, write_bench_volume=args.write_bench_volume,
-                         focus_probe=args.focus_probe, histogram=False,
+                         focus_probe=args.focus_probe, menu_page_diag=args.menu_page_diag, histogram=False,
                          module_config=not args.no_module_config,
                          loaded_indicator=not args.no_loaded_indicator and not args.no_module_config)
     raw12_hook = args.nef_dump or args.write_bench or args.raw12_video
@@ -91,6 +95,7 @@ def main():
     defines = [f'Z62_WITH_PORTRAIT={int(portrait)}',
                f'Z62_WITH_LOADED_INDICATOR={int(not args.no_loaded_indicator and not args.no_module_config)}',
                f'Z62_WITH_MODULE_CONFIG={int(not args.no_module_config)}',
+               f'Z62_MENU_PAGE_DIAG={int(args.menu_page_diag)}',
                f'Z62_WITH_MOVIE={int(args.movie)}',
                f'Z62_WITH_MOVIE_ROTATION={int(args.video_rotation)}',
                f'Z62_WITH_RAW12_HOOK_ONLY={int(raw12_hook)}',
@@ -125,6 +130,16 @@ def main():
     report.update(source='plugins/extensions.c', configuration=configuration,
                   defines=defines, module_bytes=len(image), module_sha256=digest,
                   camera_verified=False)
+    if args.menu_page_diag:
+        report['diagnostic'] = {
+            'file': 'MPDxxx.RST',
+            'rst_bytes': 64 + 60 * 32,
+            'table_address': '0xC2033520',
+            'values_per_sample': 8,
+            'samples': 60,
+            'writes_menu_memory': False,
+            'calls_page_navigation': False,
+        }
     manifest.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(dict(output=str(args.output), configuration=configuration,
                           module_bytes=len(image), module_sha256=digest,

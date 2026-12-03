@@ -27,6 +27,12 @@
 #ifndef Z62_WITH_MODULE_CONFIG
 #define Z62_WITH_MODULE_CONFIG 1
 #endif
+#ifndef Z62_MENU_PAGE_DIAG
+#define Z62_MENU_PAGE_DIAG 0
+#endif
+#if Z62_MENU_PAGE_DIAG
+#include "menu_page_diag.h"
+#endif
 #ifndef Z62_MENU_EXTRA_ROWS
 #define Z62_MENU_EXTRA_ROWS 2
 #endif
@@ -77,6 +83,10 @@ z62_u32 z62_main(const struct z62_api *api)
 #endif
 #if Z62_WITH_MODULE_CONFIG
     module_config_install();
+#endif
+#if Z62_MENU_PAGE_DIAG
+    z62_u32 menu_page_diag_result=menu_page_diag_install();
+    if(menu_page_diag_result) return 0x100u+menu_page_diag_result;
 #endif
     return 0;
 }
