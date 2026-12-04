@@ -5,6 +5,7 @@
 #if Z62_RAW12_VIDEO
 #include "raw12_config.h"
 #include "raw10.h"
+#include "raw12_white_balance.h"
 #ifndef Z62_RAW12_VIDEO_WRITE_BENCH
 #define Z62_RAW12_VIDEO_WRITE_BENCH 0
 #endif
@@ -89,6 +90,8 @@ static z62_u32 rv_frame_bytes;
 static z62_u32 rv_width;
 static z62_u32 rv_height;
 static z62_u32 rv_bit_depth;
+static struct z62_white_balance rv_wb_initial,rv_wb_emitted,rv_wb_slot[RV_SLOTS];
+static z62_u32 rv_wb_initial_valid,rv_wb_emitted_valid,rv_wb_slot_valid[RV_SLOTS];
 static z62_u32 rv_crop_x,rv_crop_y;
 static z62_u32 rv_input_pitch;
 static z62_u32 rv_output_pitch;
@@ -504,6 +507,11 @@ static int rv_open_unique(void)
     return -1;
 }
 
+static z62_u32 rv_wb_sample(struct z62_white_balance *wb)
+{
+    return z62_white_balance_from_regs(wb,RH_WORD(0x20380708u),RH_WORD(0x2038070cu));
+}
+
 static z62_u32 rv_write_header(void)
 {
     raw12_write_trace_context(1u,0xffffffffu,0xffffffffu);
@@ -531,6 +539,10 @@ static z62_u32 rv_write_header(void)
     header[13]=rv_crop_x;
     header[14]=rv_crop_y;
     header[15]=rv_bit_depth;
+#if Z62_RAW12_VIDEO_ZRV13
+    if(rv_wb_initial_valid)
+        z62_white_balance_write(header+Z62_WHITE_BALANCE_HEADER_WORD,&rv_wb_initial);
+#endif
     return raw12_export_write(rv_file,header,header_bytes);
 }
 
@@ -654,6 +666,10 @@ static z62_u32 rv_write_packet(z62_u32 slot)
     packet[7]=0;
 #if Z62_RAW12_VIDEO_ZRV13
     packet[3]=ordinal;
+    if(rv_wb_slot_valid[slot] &&
+       (!rv_wb_emitted_valid || !z62_white_balance_equal(&rv_wb_slot[slot],&rv_wb_emitted))) {
+        z62_white_balance_write(packet+Z62_WHITE_BALANCE_FRAME_WORD,&rv_wb_slot[slot]);
+    }
     packet[15]=1;
     z62_u32 size=64u+rv_length[slot];
     z62_u32 span=(size+RV_PAGE_BYTES-1u)&~(RV_PAGE_BYTES-1u);
@@ -678,6 +694,11 @@ static z62_u32 rv_write_packet(z62_u32 slot)
 #endif
 #endif
     z62_u32 result=rv_write_stream_record(packet,span,ordinal,slot,depth);
+    if(!result && rv_wb_slot_valid[slot] &&
+       (!rv_wb_emitted_valid || !z62_white_balance_equal(&rv_wb_slot[slot],&rv_wb_emitted))) {
+        rv_wb_emitted=rv_wb_slot[slot];
+        rv_wb_emitted_valid=1;
+    }
 #if Z62_RAW12_VIDEO_SOURCE_TRACE
     if(trace) {
 #if Z62_RAW12_VIDEO_QUEUE_TRACE
@@ -1146,6 +1167,10 @@ static void rv_close(void)
 static z62_u32 rv_start(void)
 {
     rv_bit_depth=z62_user_config_get(Z62_RAW12_BIT_DEPTH_CONFIG_KEY,12u)==10u ? 10u : 12u;
+    rv_wb_initial_valid=rv_wb_sample(&rv_wb_initial);
+    rv_wb_emitted=rv_wb_initial;
+    rv_wb_emitted_valid=rv_wb_initial_valid;
+    for(z62_u32 i=0;i<RV_SLOTS;++i) rv_wb_slot_valid[i]=0;
     rv_error=0;
     rv_produced=0;
     rv_written=0;
@@ -1458,6 +1483,7 @@ static void rv_capture_step(void)
     z62_u32 frame=raw12_hook_frames;
 #endif
     if(frame==rv_last_frame) return;
+    rv_wb_slot_valid[slot]=rv_wb_sample(&rv_wb_slot[slot]);
     z62_u32 ordinal=rv_produced;
 #if Z62_RAW12_VIDEO_ZRV13
     ordinal=frame-rv_frame_origin;

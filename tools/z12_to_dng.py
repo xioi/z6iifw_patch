@@ -33,7 +33,7 @@ def pack_values(kind, values):
     raise ValueError(f'Unsupported TIFF field type {kind}')
 
 
-def write_dng(path, raw, force=False, profile=None, black_level=None, white_level=None, source_bits=12):
+def write_dng(path, raw, force=False, profile=None, black_level=None, white_level=None, source_bits=12, as_shot_neutral=None):
     if path.exists() and not force:
         raise FileExistsError(f'{path} exists; use --force to replace it')
     height, width = raw.shape
@@ -82,8 +82,8 @@ def write_dng(path, raw, force=False, profile=None, black_level=None, white_leve
         if not 0 <= black_level < white_level:
             raise ValueError('Black level must be between zero and the white level')
         entries.append((50714, 4, 1, black_level))
-    if profile:
-        neutral = profile['as_shot_neutral']
+    neutral = as_shot_neutral if as_shot_neutral is not None else profile.get('as_shot_neutral') if profile else None
+    if neutral is not None:
         if len(neutral) != 3:
             raise ValueError('AsShotNeutral must contain three rational values')
         entries.append((50728, 5, 3, neutral))

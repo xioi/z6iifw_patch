@@ -7,10 +7,12 @@ Z7II-style Z62 ZRV v13 layout:
     [4] source width  [5] source height  [6] source stride  [7] code bits
     [8] fps numerator  [9] frame step  [10] cfa  [11] frame width
     [12] frame height  [13] crop x  [14] crop y
-    [15] effective bits (0 means 12)
+    [15] effective bits (0 means 12), [22..27] optional ZWB1 initial gains
   per frame, 64-byte packet header (16 LE u32) then payload:
     [0] magic 0x3152465a 'ZFR1'  [1] 64  [2] payload_bytes  [3] ordinal
-    [4] address  [5] start_tick  [6] copy_ms  [7] tail_token  [8..15] reserved
+    [4] address  [5] start_tick  [6] copy_ms  [7] tail_token
+    [8..13] optional ZWB1 update (magic, version, R, Gr, Gb, B), [15] encoding
+  payload is one NEF lossless-compressed 12-bit code stream (seed 512).
   payload is one NEF lossless-compressed 12-bit code stream (seed 512).
   Effective 10-bit frames contain right-shifted samples in that 12-bit stream.
   v13 pads the file header and each frame record to 4096 bytes. Frame word 15
@@ -52,7 +54,32 @@ def dng_levels(profile, black_level, effective_bits):
     return profile['black_level'] >> (12 - effective_bits), white_level
 
 
+WB_MAGIC = 0x3142575A
+WB_VERSION = 1
+
+
+def wb_neutral(gains):
+    r, gr, gb, b = gains
+    green = gr + gb
+    return ((green, 2 * r), (1, 1), (green, 2 * b))
+
+
+def read_wb(record):
+    magic, version, r, gr, gb, b = record
+    gains = (r, gr, gb, b)
+    if magic != WB_MAGIC or version != WB_VERSION or any(value < 16 or value > 4096 for value in gains):
+        raise ValueError('Invalid ZWB1 white-balance metadata')
+    return gains
+
+
 def stream_frames(data, summary, audio=None):
+    initial = struct.unpack_from('<6I', data, 22 * 4)
+    current_wb = read_wb(initial) if initial[0] == WB_MAGIC else None
+    if ((initial[0] == 0 and any(initial[1:])) or initial[0] not in (0, WB_MAGIC)
+            or (initial[0] == WB_MAGIC and initial[1] != WB_VERSION)):
+        raise ValueError('Invalid ZWB1 white-balance header')
+    summary['white_balance_initial'] = list(current_wb) if current_wb else None
+    summary['white_balance_updates'] = []
     width, height = struct.unpack_from('<2I', data, 44)
     max_payload = width * height * 19 // 8
     fps_num, fps_den = struct.unpack_from('<2I', data, 32)
@@ -146,12 +173,22 @@ def stream_frames(data, summary, audio=None):
                 or encoding not in (1, 3) or (size == 0) != (encoding == 3)
                 or size > max_payload):
             raise ValueError(f'Invalid v13 frame record at offset {offset}')
+        frame_wb = None
+        if block[8] == 0:
+            if any(block[index] for index in range(9, 15)):
+                raise ValueError(f'Invalid reserved frame metadata at offset {offset}')
+        elif block[8] == WB_MAGIC:
+            frame_wb = read_wb(block[8:14])
+            current_wb = frame_wb
+            summary['white_balance_updates'].append({'ordinal': ordinal, 'gains': list(frame_wb)})
+        else:
+            raise ValueError(f'Invalid ZWB1 frame metadata at offset {offset}')
         span = (64 + size + PAGE_BYTES - 1) & -PAGE_BYTES
         if offset + span > len(data):
             break
         summary['records'] += 1
         if encoding == 1:
-            yield ordinal, data[offset + 64:offset + 64 + size]
+            yield ordinal, data[offset + 64:offset + 64 + size], current_wb
         else:
             summary['missing_frames'] += 1
         offset += span
@@ -242,12 +279,13 @@ def main():
 
     outputs = []
     ordinals = []
-    for ordinal, payload in frames:
+    for ordinal, payload, gains in frames:
         raw = decode_nef(payload, width, height, 512, 4)
         if int(raw.max()) > white_level:
             raise ValueError(f'Frame {ordinal} exceeds its declared {effective_bits}-bit range')
         path = args.output.with_name(f'{args.output.stem}-{ordinal:04d}{args.output.suffix}')
-        write_dng(path, raw, args.force, profile, black_level, white_level, effective_bits)
+        neutral = wb_neutral(gains) if gains is not None else None
+        write_dng(path, raw, args.force, profile, black_level, white_level, effective_bits, neutral)
         outputs.append(path)
         ordinals.append(ordinal)
         if args.limit and len(outputs) >= args.limit:
@@ -264,7 +302,9 @@ def main():
         'color_profile': str(args.color_profile) if args.color_profile else None,
         'color_profile_sha256': hashlib.sha256(args.color_profile.read_bytes()).hexdigest() if args.color_profile else None,
         'black_level': black_level, 'white_level': white_level,
-        'as_shot_neutral': profile.get('as_shot_neutral') if profile else None,
+        'as_shot_neutral': (wb_neutral(stream_summary['white_balance_initial'])
+                            if stream_summary.get('white_balance_initial') else
+                            profile.get('as_shot_neutral') if profile else None),
         'outputs': [str(p) for p in outputs],
         'output_sha256': [hashlib.sha256(p.read_bytes()).hexdigest() for p in outputs],
     }

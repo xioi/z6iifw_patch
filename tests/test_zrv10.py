@@ -10,7 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from nef_to_dng import decode_nef
 from verify_raw_compress import NEF12_CODES, NEF12_LENGTHS
 from z12_to_dng import write_dng
-from zrv_to_dng import dng_levels, zrv_effective_bits
+from zrv_to_dng import (dng_levels, stream_frames, wb_neutral,
+                       zrv_effective_bits, ZRV_MAGIC, ZRV_FRAME_MAGIC,
+                       Z62_TARGET, PAGE_BYTES, WB_MAGIC, WB_VERSION)
 
 
 def encode_nef(raw, seed=512):
@@ -57,7 +59,55 @@ def dng_tags(path):
     return tags
 
 
+def synthetic_zrv():
+    data = bytearray(PAGE_BYTES)
+    header = [0] * 28
+    header[:16] = [ZRV_MAGIC, 13, Z62_TARGET, 64, 24, 16, 36, 12,
+                   30000, 1001, 0x02010100, 16, 8, 4, 4, 12]
+    header[22:28] = [WB_MAGIC, WB_VERSION, 512, 500, 520, 600]
+    struct.pack_into('<28I', data, 0, *header)
+    for ordinal, gains, encoding in ((1, None, 1), (2, (600, 500, 520, 700), 1),
+                                      (3, None, 3), (4, None, 1)):
+        block = [0] * 16
+        block[:4] = [ZRV_FRAME_MAGIC, 64, 8 if encoding == 1 else 0, ordinal]
+        block[15] = encoding
+        if gains:
+            block[8:14] = [WB_MAGIC, WB_VERSION, *gains]
+        offset = len(data)
+        data.extend(bytes(64))
+        struct.pack_into('<16I', data, offset, *block)
+        data.extend(b'NEFTEST!' if encoding == 1 else bytes())
+        data.extend(bytes((-len(data)) % PAGE_BYTES))
+    return data
+
+
 class Zrv10Tests(unittest.TestCase):
+    def test_zrv_white_balance_is_initial_then_per_frame(self):
+        data = synthetic_zrv()
+        summary = dict(records=0, missing_frames=0, timed_frames=0,
+                       write_total_ms=0, write_max_ms=0, end_reason=None)
+        frames = list(stream_frames(data, summary))
+        self.assertEqual([ordinal for ordinal, _, _ in frames], [1, 2, 4])
+        self.assertEqual(frames[0][2], (512, 500, 520, 600))
+        self.assertEqual(frames[1][2], (600, 500, 520, 700))
+        self.assertEqual(frames[2][2], (600, 500, 520, 700))
+        self.assertEqual(summary['missing_frames'], 1)
+        self.assertEqual(len(summary['white_balance_updates']), 1)
+        self.assertEqual(wb_neutral(frames[0][2]), ((1020, 1024), (1, 1), (1020, 1200)))
+
+    def test_dng_accepts_per_frame_as_shot_neutral(self):
+        raw = np.zeros((16, 16), dtype=np.uint16)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'frame.dng'
+            write_dng(output, raw, as_shot_neutral=((2, 3), (1, 1), (4, 5)))
+            data = output.read_bytes()
+            ifd = struct.unpack_from('<I', data, 4)[0]
+            count = struct.unpack_from('<H', data, ifd)[0]
+            entry = next(ifd + 2 + index * 12 for index in range(count)
+                         if struct.unpack_from('<H', data, ifd + 2 + index * 12)[0] == 50728)
+            offset = struct.unpack_from('<I', data, entry + 8)[0]
+            self.assertEqual(struct.unpack_from('<6I', data, offset), (2, 3, 1, 1, 4, 5))
+
     def test_v13_effective_bits(self):
         header = [0] * 16
         header[1] = 13
