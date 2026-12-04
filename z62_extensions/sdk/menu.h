@@ -56,8 +56,7 @@ static inline z62_u32 z62_menu_prepare_rows(struct z62_menu_storage *storage,
         storage->rows[row][6]=Z62_MENU_ROW_ID-row;
         for(z62_u32 i=0;i<Z62_MENU_EVENTS;++i) {
             z62_u32 ev=events[i*4], fn=events[i*4+1], pred=events[i*4+2], dest=events[i*4+3];
-            if(ev==0x257 || ev==0x258 || ev==0x25c || ev==0x25d ||
-               ev==0x270 || ev==0x271 || ev==0x27d || ev==0x27e) {
+            if(ev==0x258 || ev==0x25d || ev==0x27e) {
                 fn=(z62_u32)added[row].callback; pred=0; dest=0x435;
             } else if(fn!=0x1063e0c1 && fn!=0x1063e0cd && fn!=0x1063e0d9 &&
                       fn!=0x1063e0dd && fn!=0x1063e0df && fn!=0x1063e105) {

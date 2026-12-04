@@ -66,6 +66,12 @@ QEMU 主核核实页表基址数组 `0xC201BDD8`，其 kind 2 基址为 `0xC2B97
 
 边栏问题在 QEMU 的 RAW 隔离测试重现：返回后左键错误进入自定义二级页，断点显示 RAW 根回调收到 `b=0x257` 而不是左键 `0x256`；页栈已回到 setup。原厂 `Image review` 对照在相同操作中正常聚焦分类栏，证据为 `other_researches/qemu-expeed/out/menu_original_left_control/left-after-return-view.png`。显式 setup 返回、分类根页重建均无改善，已撤回；`0x440` 页槽运行时并非全零，也未采用。`+0x14` 高位可由当前行索引解释，不作为焦点证据。该焦点恢复问题仍未解决，需要继续跟踪原厂输入焦点状态；v2 不宣称修复该项。
 
+## v3 事件绑定修正与 QEMU 通过项
+
+继续在公共分发点 `0x10450D9A` 记录原厂输入：原厂返回后左键也出现 `event=0x257`，但原厂 callback 是 `0x1063E0D9`、destination 为 1；自定义实现却把它绑定为打开二级页。原厂 OK 实测为 `0x27E`，右键为 `0x258`。因此最终修复不是保留更多事件，而是缩小绑定：根菜单仅把 `0x258/0x25D/0x27E` 交给自定义回调，二级页仅覆盖 `0x258/0x25C/0x25D/0x27E` 的选择处理，不再覆盖 `0x257/0x270/0x271`。这属于通用 `menu.h`/`native_menu.h`，不是 RAW 特例。
+
+早先关于父页链接的观察和清理实验没有解决该问题，已撤回；没有用额外事件覆盖或显式重建分类页。`other_researches/qemu-expeed/out/menu_original_dispatch/dispatch.log` 保存原厂分发记录。`out/raw_menu_narrow_events_qemu/` 中 `off-selected-view.png`、`after-off-view.png`、`sidebar-off-view.png` 分别证明下移选择、返回刷新和分类焦点。`out/raw_menu_ok_qemu/` 证明 OK 打开，且 `back-sidebar-on-view.png` 证明无修改返回后左键仍进入分类栏。v3 真机候选 SHA-256 `48c3e66cb538eb6cce543f7d2cf4e7f65d966bf8b2c4c20534637e814a717a3d`，待真机复测。空白标题与完整 RAW 初始化超时仍是独立未解决项。
+
 ## 下一步
 
 先解决自定义原生标题注册，再对完整 RAW 引擎的初始化超时做独立定位，并完成原厂 MENU 往返对照。只有这些完成后，才可把完整 RAW 候选描述为 QEMU 菜单回归通过。

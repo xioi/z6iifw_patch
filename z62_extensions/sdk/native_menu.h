@@ -101,8 +101,7 @@ static z62_u32 z62_native_menu_prepare(struct z62_native_menu *menu,z62_u32 titl
             z62_u32 *entry=menu->events[row][i];
             for(z62_u32 col=0;col<4u;++col) entry[col]=event[col];
             z62_u32 ev=event[0];
-            if(ev==0x257u || ev==0x258u || ev==0x25cu || ev==0x25du ||
-               ev==0x270u || ev==0x271u || ev==0x27du || ev==0x27eu) {
+            if(ev==0x258u || ev==0x25cu || ev==0x25du || ev==0x27eu) {
                 entry[1]=(z62_u32)actions[row];
                 entry[2]=0;
                 entry[3]=0x436u;
