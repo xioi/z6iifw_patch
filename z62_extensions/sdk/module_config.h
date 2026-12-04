@@ -50,10 +50,11 @@ static z62_u32 module_config_raw_set(z62_u32 enabled)
 {
 #if Z62_RAW12_MENU_TEST
     module_config_raw_test_enabled=!!enabled;
-    return 0;
+    z62_u32 result=Z62_USER_CONFIG_OK;
 #else
-    return z62_user_config_set(Z62_RAW12_CONFIG_KEY,!!enabled);
+    z62_u32 result=z62_user_config_set(Z62_RAW12_CONFIG_KEY,!!enabled);
 #endif
+    return result==Z62_USER_CONFIG_OK ? 0u : result;
 }
 
 static z62_u32 module_config_raw_yes(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)

@@ -60,6 +60,12 @@ QEMU 主核核实页表基址数组 `0xC201BDD8`，其 kind 2 基址为 `0xC2B97
 
 完整 `--raw12-video` 候选虽然成功构建，但在现有 40 秒虚拟窗口中入口未返回，QEMU 驱动报告 `VTIME-ERROR a pause came while the payload at t=12s ran`，因此完整 RAW 引擎的菜单回归**未通过/未完成**。该问题没有被隔离测试掩盖。另在通用/RAW 会话中，退出后再次按 MENU 未在 8/25 秒观察窗口显示菜单。未加载模块的原厂对照 `out/menu_reopen_baseline/after-third-menu-view.png` 在三次 MENU 后也仍显示拍摄页，说明该现象不是新增模块独有，但不能据此证明完整菜单往返正常。未进行真机测试。
 
+## 真机 v1 反馈与 v2 修正
+
+用户真机报告：配置项已经实际控制 ZRV 录制；设为关闭时不生成 ZRV。但一级行不随二级选择刷新，且自定义页返回后的分类边栏/左键焦点异常。根因之一是 `Z62_USER_CONFIG_OK=0x043A0080`，不是 0；旧 `module_config_raw_set()` 把该值原样返回，通用菜单将配置成功误判为 action 失败。v2 将该值转换为 0，配置写失败仍返回原错误。v2 模块 SHA-256 `9521e3cf494fae4438514fd452d242883e84ef81d6484f4a944770ffcbf16608`，说明见 `artifacts/raw-menu-camera-v2/README.md`，待真机复测。
+
+边栏问题在 QEMU 的 RAW 隔离测试重现：返回后左键错误进入自定义二级页，断点显示 RAW 根回调收到 `b=0x257` 而不是左键 `0x256`；页栈已回到 setup。原厂 `Image review` 对照在相同操作中正常聚焦分类栏，证据为 `other_researches/qemu-expeed/out/menu_original_left_control/left-after-return-view.png`。显式 setup 返回、分类根页重建均无改善，已撤回；`0x440` 页槽运行时并非全零，也未采用。`+0x14` 高位可由当前行索引解释，不作为焦点证据。该焦点恢复问题仍未解决，需要继续跟踪原厂输入焦点状态；v2 不宣称修复该项。
+
 ## 下一步
 
 先解决自定义原生标题注册，再对完整 RAW 引擎的初始化超时做独立定位，并完成原厂 MENU 往返对照。只有这些完成后，才可把完整 RAW 候选描述为 QEMU 菜单回归通过。

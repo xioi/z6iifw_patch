@@ -991,7 +991,7 @@ RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静
 
 #### 通用二级菜单与 RAW 选项迁移
 
-`native_menu.h` 已用 QEMU 的原厂生命周期实现通用两项/三项二级页，RAW 生产配置改用该接口，不再使用旧错误父页/内部函数地址或手工刷新 widget。独立 SDK 测试和 RAW 内存状态隔离测试均验证 ON/OFF、返回刷新和选中恢复；自定义标题暂用空白描述，原生文本注册仍未完成。完整 RAW 引擎在 40 秒虚拟窗口内未从入口返回，隔离测试不覆盖该失败。命令、哈希、截图、失败尝试和后续条件见 [`menu-refresh-qemu.md`](menu-refresh-qemu.md) 与 `AGENTS.md`。
+`native_menu.h` 已用 QEMU 的原厂生命周期实现通用两项/三项二级页，RAW 生产配置改用该接口，不再使用旧错误父页/内部函数地址或手工刷新 widget。独立 SDK 测试和 RAW 内存状态隔离测试均验证 ON/OFF、返回刷新和选中恢复；自定义标题暂用空白描述，原生文本注册仍未完成。完整 RAW 引擎在 40 秒虚拟窗口内未从入口返回，隔离测试不覆盖该失败。真机 v1 已证明配置能控制是否生成 ZRV，但发现一级刷新与分类焦点问题；v2 修正 `Z62_USER_CONFIG_OK=0x043A0080` 被误当 action 失败的问题，焦点恢复仍未解决。命令、哈希、截图、失败尝试和后续条件见 [`menu-refresh-qemu.md`](menu-refresh-qemu.md) 与 `AGENTS.md`。
 
 #### Z7II ZRV 流式格式与码流兼容性
 
