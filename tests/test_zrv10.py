@@ -1,3 +1,4 @@
+import json
 import struct
 import sys
 import tempfile
@@ -94,6 +95,15 @@ class Zrv10Tests(unittest.TestCase):
         self.assertEqual(summary['missing_frames'], 1)
         self.assertEqual(len(summary['white_balance_updates']), 1)
         self.assertEqual(wb_neutral(frames[0][2]), ((1020, 1024), (1, 1), (1020, 1200)))
+
+    def test_liveview_profile_calibrates_reference_white_balance(self):
+        profile = json.loads((Path(__file__).resolve().parents[1] / 'tools' /
+                              'z62_liveview_color_profile.json').read_text())
+        neutral = wb_neutral((832, 512, 512, 832), profile)
+        self.assertAlmostEqual(neutral[0][0] / neutral[0][1], 0.618)
+        self.assertEqual(neutral[1], (1, 1))
+        self.assertAlmostEqual(neutral[2][0] / neutral[2][1], 0.618)
+        self.assertEqual(dng_levels(profile, None, 12), (252, 4095))
 
     def test_dng_accepts_per_frame_as_shot_neutral(self):
         raw = np.zeros((16, 16), dtype=np.uint16)

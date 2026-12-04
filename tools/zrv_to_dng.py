@@ -22,6 +22,7 @@ Z7II-style Z62 ZRV v13 layout:
 import argparse
 import hashlib
 import json
+import math
 import struct
 import mmap
 import wave
@@ -36,7 +37,7 @@ ZRV_END_MAGIC = 0x444E455A
 ZRV_AUDIO_MAGIC = 0x3156415A
 Z62_TARGET = 0x01700062
 PAGE_BYTES = 4096
-DEFAULT_COLOR_PROFILE = Path(__file__).with_name('z62_canoe_color_profile.json')
+DEFAULT_COLOR_PROFILE = Path(__file__).with_name('z62_liveview_color_profile.json')
 
 
 def zrv_effective_bits(header):
@@ -58,10 +59,25 @@ WB_MAGIC = 0x3142575A
 WB_VERSION = 1
 
 
-def wb_neutral(gains):
+def wb_neutral(gains, profile=None):
     r, gr, gb, b = gains
     green = gr + gb
-    return ((green, 2 * r), (1, 1), (green, 2 * b))
+    neutral = ((green, 2 * r), (1, 1), (green, 2 * b))
+    if not profile or 'white_balance_reference_gains' not in profile:
+        return neutral
+    reference = profile['white_balance_reference_gains']
+    if any(not 16 <= value <= 4096 for value in (*gains, *reference)):
+        raise ValueError('White-balance gain is outside the calibrated range')
+    reference_neutral = wb_neutral(reference)
+    target = profile['as_shot_neutral']
+    result = []
+    for value, ref_value, target_value in zip(neutral, reference_neutral, target):
+        numerator = target_value[0] * value[0] * ref_value[1]
+        denominator = target_value[1] * value[1] * ref_value[0]
+        divisor = math.gcd(numerator, denominator)
+        result.append((numerator // divisor, denominator // divisor))
+    result[1] = (1, 1)
+    return tuple(result)
 
 
 def read_wb(record):
@@ -284,7 +300,7 @@ def main():
         if int(raw.max()) > white_level:
             raise ValueError(f'Frame {ordinal} exceeds its declared {effective_bits}-bit range')
         path = args.output.with_name(f'{args.output.stem}-{ordinal:04d}{args.output.suffix}')
-        neutral = wb_neutral(gains) if gains is not None else None
+        neutral = wb_neutral(gains, profile) if gains is not None else None
         write_dng(path, raw, args.force, profile, black_level, white_level, effective_bits, neutral)
         outputs.append(path)
         ordinals.append(ordinal)
@@ -302,7 +318,7 @@ def main():
         'color_profile': str(args.color_profile) if args.color_profile else None,
         'color_profile_sha256': hashlib.sha256(args.color_profile.read_bytes()).hexdigest() if args.color_profile else None,
         'black_level': black_level, 'white_level': white_level,
-        'as_shot_neutral': (wb_neutral(stream_summary['white_balance_initial'])
+        'as_shot_neutral': (wb_neutral(stream_summary['white_balance_initial'], profile)
                             if stream_summary.get('white_balance_initial') else
                             profile.get('as_shot_neutral') if profile else None),
         'outputs': [str(p) for p in outputs],
