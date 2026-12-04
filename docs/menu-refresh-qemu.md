@@ -72,6 +72,12 @@ QEMU 主核核实页表基址数组 `0xC201BDD8`，其 kind 2 基址为 `0xC2B97
 
 早先关于父页链接的观察和清理实验没有解决该问题，已撤回；没有用额外事件覆盖或显式重建分类页。`other_researches/qemu-expeed/out/menu_original_dispatch/dispatch.log` 保存原厂分发记录。`out/raw_menu_narrow_events_qemu/` 中 `off-selected-view.png`、`after-off-view.png`、`sidebar-off-view.png` 分别证明下移选择、返回刷新和分类焦点。`out/raw_menu_ok_qemu/` 证明 OK 打开，且 `back-sidebar-on-view.png` 证明无修改返回后左键仍进入分类栏。v3 真机候选 SHA-256 `48c3e66cb538eb6cce543f7d2cf4e7f65d966bf8b2c4c20534637e814a717a3d`，待真机复测。空白标题与完整 RAW 初始化超时仍是独立未解决项。
 
+## RAW10 三选项菜单隔离复测
+
+首个 10bit 候选 `b0f078f8375fc7438bc66bd844da477b42346fde9fc96da40c6a06cb7f6ec93a` 能切换并恢复 10bit 选中状态，但 `out/raw10_menu_qemu/raw10-child.png` 对应实测只有 12-bit 动态标签可见，OFF 与 10bit 原生文本 ID 在三项模板中为空。另发现 12-bit 使用动态槽 256，会与启用加载提示时 RAW 根菜单的第二行冲突。因此三项改用独立动态槽 257/258/259，不再依赖这些原生文本 ID。
+
+修正版 `--raw-menu-test --no-loaded-indicator` 模块 SHA-256 为 `603ee6c4da36d111a469bef87cb1c79943747fc6d1eafd01e9bc618df7fd3559`，证据位于 `other_researches/qemu-expeed/out/raw10_menu_qemu_v2/`：三项 OFF/12-bit/10-bit 全部显示；选择 10bit 后根菜单为 ON，重进选中 10bit；选择 OFF 后根菜单为 OFF，重进选中 OFF；恢复 12bit 后为 ON，左键仍进入分类栏。另以启用加载提示的 `--raw-menu-test` 组合复测，模块 SHA-256 为 `ca3d54d2b2926dda255c9bbbd319508c4a7b6c61da689c89b1865090d2129ebd`；`out/raw10_menu_loaded_qemu/` 证明两行根菜单与三项位深标签共存，没有槽覆盖。这些测试仍是内存状态隔离测试，不访问持久化配置、不安装 RAW hooks，也不证明降位和 NEF 压缩已在真机运行。完整 RAW 引擎的既有初始化超时边界不变。
+
 ## 下一步
 
 先解决自定义原生标题注册，再对完整 RAW 引擎的初始化超时做独立定位，并完成原厂 MENU 往返对照。只有这些完成后，才可把完整 RAW 候选描述为 QEMU 菜单回归通过。

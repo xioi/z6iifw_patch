@@ -95,6 +95,7 @@ static z62_u32 z62_native_menu_prepare(struct z62_native_menu *menu,z62_u32 titl
     for(z62_u32 row=0;row<count;++row) {
         for(z62_u32 col=0;col<7u;++col) menu->rows[row][col]=stock_rows[col];
         menu->rows[row][0]=items[row].text_id;
+        if(items[row].text_id>=Z62_MENU_SLOT) menu->rows[row][4]=0x1200u;
         menu->rows[row][6]=items[row].row_id;
         for(z62_u32 i=0;i<Z62_NATIVE_MENU_EVENTS;++i) {
             const z62_u32 *event=stock_events+i*4u;

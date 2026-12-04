@@ -94,6 +94,14 @@ llvm-nm --version
 
 默认开启共享配置服务，因此无需附加功能参数也能构建默认模块；使用 `--no-module-config` 时需至少选择一个其他功能。`--evf` 或 `--focus-probe` 自动包含竖屏依赖，但不会自动包含录像功能。`--raw12-video` 是连续 RAW 录像的唯一构建入口，固定包含 ZRV v13、音频、preview-ring 与四槽异步处理；source trace 始终在内存中采集，只有 `--raw12-video-source-trace` 才导出 RST。已移除单帧 RAW12、采集 DMA 和自定义 RAW 压缩研究模式的构建开关。`--video-rotation` 独立于 `--movie` 和 `--portrait`，只负责视频文件方向元数据。旧版自制直方图/水平仪已确认不兼容，不提供构建开关。
 
+RAW 配置的二级菜单提供 OFF、12-bit、10bit。10bit 模式在私有采集副本上把每个 12bit 样本右移 2 位，再交给原厂 12bit NEF 无损压缩；它不是传感器原生 10bit。ZRV v13 的 `header[7]` 始终表示 12bit NEF 码流，`header[15]` 记录有效位深 10 或 12。每段录像开始时读取一次配置，下一段录像才应用新的位深。
+
+```sh
+python3 tools/zrv_to_dng.py Z62V000.ZRV --output frame.dng
+```
+
+转换器只接受 v13。10bit DNG 使用 `WhiteLevel=1023`，默认配置的黑电平从 63 缩放为 15；12bit 仍为 4095/63。`--black-level` 按输出码值覆盖黑电平。当前菜单和 10bit 连续录制仍需真机验收，不能把构建或离线转换通过当作相机验证。
+
 三档写速基准不采集 RAW，只在非录像状态执行：
 
 ```sh

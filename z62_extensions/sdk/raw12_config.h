@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef Z62_RAW12_CONFIG_H
+#define Z62_RAW12_CONFIG_H
+#define Z62_RAW12_CONFIG_KEY 0x5a620100u
+#define Z62_RAW12_BIT_DEPTH_CONFIG_KEY 0x5a620101u
+#endif

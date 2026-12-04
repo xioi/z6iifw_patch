@@ -33,7 +33,7 @@ def pack_values(kind, values):
     raise ValueError(f'Unsupported TIFF field type {kind}')
 
 
-def write_dng(path, raw, force=False, profile=None, black_level=None):
+def write_dng(path, raw, force=False, profile=None, black_level=None, white_level=None, source_bits=12):
     if path.exists() and not force:
         raise FileExistsError(f'{path} exists; use --force to replace it')
     height, width = raw.shape
@@ -43,7 +43,10 @@ def write_dng(path, raw, force=False, profile=None, black_level=None):
     matrix = profile['color_matrix'] if profile else ((1, 1), (0, 1), (0, 1), (0, 1), (1, 1), (0, 1), (0, 1), (0, 1), (1, 1))
     if len(matrix) != 9:
         raise ValueError('DNG ColorMatrix must contain nine rational values')
-    white_level = profile.get('white_level', 4095) if profile else 4095
+    if source_bits not in (10, 12):
+        raise ValueError('Source bit depth must be 10 or 12')
+    if white_level is None:
+        white_level = (1 << source_bits) - 1 if source_bits == 10 else profile.get('white_level', 4095) if profile else 4095
     illuminant = profile.get('calibration_illuminant', 21) if profile else 21
     entries = [
         (254, 4, 1, 0),
@@ -53,7 +56,7 @@ def write_dng(path, raw, force=False, profile=None, black_level=None):
         (259, 3, 1, 1),
         (262, 3, 1, 32803),
         (271, 2, 0, 'NIKON CORPORATION'),
-        (272, 2, 0, 'NIKON Z 6_2 (RAW12 probe)'),
+        (272, 2, 0, f'NIKON Z 6_2 (RAW{source_bits} probe)'),
         (273, 4, 1, 0),
         (274, 3, 1, 1),
         (277, 3, 1, 1),
@@ -64,7 +67,7 @@ def write_dng(path, raw, force=False, profile=None, black_level=None):
         (33422, 1, 4, bytes((0, 1, 1, 2))),
         (50706, 1, 4, bytes((1, 4, 0, 0))),
         (50707, 1, 4, bytes((1, 1, 0, 0))),
-        (50708, 2, 0, 'NIKON Z 6_2 RAW12'),
+        (50708, 2, 0, f'NIKON Z 6_2 RAW{source_bits}'),
         (50710, 1, 3, bytes((0, 1, 2))),
         (50711, 3, 1, 1),
         (50717, 4, 1, white_level),

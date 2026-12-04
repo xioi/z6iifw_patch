@@ -3,6 +3,7 @@
 #define Z62_MODULE_CONFIG_H
 #include "menu.h"
 #include "user_config.h"
+#include "raw12_config.h"
 
 #ifndef Z62_WITH_MODULE_CONFIG
 #define Z62_WITH_MODULE_CONFIG 1
@@ -11,7 +12,6 @@
 #define Z62_WITH_LOADED_INDICATOR 1
 #endif
 #define MODULE_CONFIG_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))
-#define Z62_RAW12_CONFIG_KEY 0x5a620100u
 
 #if Z62_RAW12_VIDEO
 #include "native_menu.h"
@@ -26,6 +26,7 @@ static struct z62_native_menu module_config_raw_page;
 static z62_u32 module_config_raw_ready;
 #if Z62_RAW12_MENU_TEST
 static z62_u32 module_config_raw_test_enabled=1;
+static z62_u32 module_config_raw_test_depth=12;
 #endif
 #endif
 static z62_u32 module_config_task[8];
@@ -46,42 +47,48 @@ static z62_u32 module_config_raw_value(void)
     return module_config_raw_enabled() ? 0xd2u : 0xd1u;
 }
 
-static z62_u32 module_config_raw_set(z62_u32 enabled)
+static z62_u32 module_config_raw_depth(void)
+{
+#if Z62_RAW12_MENU_TEST
+    return module_config_raw_test_depth;
+#else
+    return z62_user_config_get(Z62_RAW12_BIT_DEPTH_CONFIG_KEY,12u)==10u ? 10u : 12u;
+#endif
+}
+
+static z62_u32 module_config_raw_apply(z62_u32 enabled,z62_u32 depth)
 {
 #if Z62_RAW12_MENU_TEST
     module_config_raw_test_enabled=!!enabled;
+    module_config_raw_test_depth=depth;
     z62_u32 result=Z62_USER_CONFIG_OK;
 #else
-    z62_u32 result=z62_user_config_set(Z62_RAW12_CONFIG_KEY,!!enabled);
+    const z62_u32 keys[2]={Z62_RAW12_CONFIG_KEY,Z62_RAW12_BIT_DEPTH_CONFIG_KEY};
+    const z62_u32 values[2]={!!enabled,depth};
+    z62_u32 result=z62_user_config_set_many(keys,values,2);
 #endif
-    return result==Z62_USER_CONFIG_OK ? 0u : result;
+    if(result!=Z62_USER_CONFIG_OK) return result;
+    module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=enabled ? 0xd2u : 0xd1u;
+    return 0;
 }
 
-static z62_u32 module_config_raw_yes(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
-{
-    (void)a; (void)b; (void)c; (void)d;
-    z62_u32 result=module_config_raw_set(1);
-    if(!result) module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=0xd2u;
-    return result;
-}
-
-static z62_u32 module_config_raw_no(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
-{
-    (void)a; (void)b; (void)c; (void)d;
-    z62_u32 result=module_config_raw_set(0);
-    if(!result) module_config_menu.rows[MODULE_CONFIG_RAW_MENU_ROW][5]=0xd1u;
-    return result;
-}
+static z62_u32 module_config_raw_off(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
+{ (void)a;(void)b;(void)c;(void)d;return module_config_raw_apply(0,module_config_raw_depth()); }
+static z62_u32 module_config_raw_12(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
+{ (void)a;(void)b;(void)c;(void)d;return module_config_raw_apply(1,12); }
+static z62_u32 module_config_raw_10(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
+{ (void)a;(void)b;(void)c;(void)d;return module_config_raw_apply(1,10); }
 
 static const struct z62_native_menu_item module_config_raw_items[]={
-    {0x35du,0x2f60u,module_config_raw_yes},
-    {0x35eu,0x2f61u,module_config_raw_no}
+    {Z62_MENU_SLOT+2u,0x2f60u,module_config_raw_off},
+    {Z62_MENU_SLOT+3u,0x2f61u,module_config_raw_12},
+    {Z62_MENU_SLOT+4u,0x2f62u,module_config_raw_10}
 };
 
 static z62_u32 module_config_open_raw(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d)
 {
     (void)a; (void)b; (void)c; (void)d;
-    module_config_raw_page.selected=module_config_raw_enabled() ? 0u : 1u;
+    module_config_raw_page.selected=!module_config_raw_enabled() ? 0u : module_config_raw_depth()==10u ? 2u : 1u;
     return z62_native_menu_show(&module_config_raw_page);
 }
 #endif
@@ -100,9 +107,14 @@ static void module_config_worker(void *ignored)
     for(;;) {
         if(!module_config_installed) {
 #if Z62_RAW12_VIDEO
+            if(!module_config_raw_ready) {
+                z62_menu_set_label(2,"OFF");
+                z62_menu_set_label(3,"12-bit");
+                z62_menu_set_label(4,"10-bit");
+            }
             if(!module_config_raw_ready &&
                z62_native_menu_prepare(&module_config_raw_page,0,
-                                       module_config_raw_items,2)) {
+                                       module_config_raw_items,3)) {
                 MODULE_CONFIG_CALL(0x103dec95u,void,z62_u32)(10u);
                 continue;
             }

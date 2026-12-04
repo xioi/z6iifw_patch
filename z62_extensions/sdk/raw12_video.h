@@ -3,6 +3,8 @@
 #define Z62_RAW12_VIDEO_H
 
 #if Z62_RAW12_VIDEO
+#include "raw12_config.h"
+#include "raw10.h"
 #ifndef Z62_RAW12_VIDEO_WRITE_BENCH
 #define Z62_RAW12_VIDEO_WRITE_BENCH 0
 #endif
@@ -86,6 +88,7 @@ static z62_u32 rv_capacity;
 static z62_u32 rv_frame_bytes;
 static z62_u32 rv_width;
 static z62_u32 rv_height;
+static z62_u32 rv_bit_depth;
 static z62_u32 rv_crop_x,rv_crop_y;
 static z62_u32 rv_input_pitch;
 static z62_u32 rv_output_pitch;
@@ -527,7 +530,7 @@ static z62_u32 rv_write_header(void)
     header[12]=rv_height;
     header[13]=rv_crop_x;
     header[14]=rv_crop_y;
-    header[15]=0;
+    header[15]=rv_bit_depth;
     return raw12_export_write(rv_file,header,header_bytes);
 }
 
@@ -1142,6 +1145,7 @@ static void rv_close(void)
 
 static z62_u32 rv_start(void)
 {
+    rv_bit_depth=z62_user_config_get(Z62_RAW12_BIT_DEPTH_CONFIG_KEY,12u)==10u ? 10u : 12u;
     rv_error=0;
     rv_produced=0;
     rv_written=0;
@@ -1406,6 +1410,19 @@ static void rv_card_writer(void *ignored)
     }
 }
 
+static void rv_reduce_to_10(unsigned char *base)
+{
+    if(rv_bit_depth!=10u) return;
+    for(z62_u32 y=0;y<rv_height;++y) {
+        volatile unsigned char *row=base+y*rv_input_pitch;
+        for(z62_u32 x=0;x<rv_width;x+=2u) {
+            z62_raw12_pair_to_10((unsigned char *)row+x*3u/2u);
+        }
+    }
+    RH_CALL(0x1034bdadu,void,void *,z62_u32)(base,rv_height*rv_input_pitch);
+    __asm__ volatile("dmb sy" ::: "memory");
+}
+
 static void rv_capture_step(void)
 {
     if(__atomic_load_n(&rv_stop_requested,__ATOMIC_SEQ_CST)) return;
@@ -1555,6 +1572,7 @@ static void rv_capture_step(void)
         return;
     }
 #endif
+    rv_reduce_to_10(rv_input[slot]+crop_offset);
     rv_fill_job(slot,(z62_u32)rv_input[slot]+crop_offset);
     z62_u32 rc_submit=rv_submit(slot);
     if(rc_submit) {
