@@ -8,11 +8,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from nef_to_dng import decode_nef
 from verify_raw_compress import NEF12_CODES, NEF12_LENGTHS
-from z12_to_dng import write_dng
-from zrv_to_dng import (dng_levels, stream_frames, wb_neutral,
-                       zrv_effective_bits, ZRV_MAGIC, ZRV_FRAME_MAGIC,
+from zrv_to_dng import (decode_nef, dng_levels, stream_frames, wb_neutral,
+                       write_dng, zrv_effective_bits, ZRV_MAGIC, ZRV_FRAME_MAGIC,
                        Z62_TARGET, PAGE_BYTES, WB_MAGIC, WB_VERSION)
 
 

@@ -173,9 +173,9 @@ Hook-only 模块 SHA-256 `d67102a289533c1a5e5d40f0635dfd542449e6725ad5c86e3364a0
 
 真机 Z12 为 `3,459,600` 字节，记录 2022×1138、打包 12bit、行距 3040、30000/1001fps。它仍是**一段录像只导出一帧**，不是连续 RAW 视频。旧版连续采集的花屏重启结论保持不变，不得恢复该路径。
 
-新增 `tools/z12_to_dng.py`：解析 64 字节 Z12 头和 16 字节帧记录，将打包 12bit Bayer 样本原值写入未压缩 16bit DNG，标记 RGGB、WhiteLevel 4095、完整 ActiveArea 和默认四像素边距裁切。当前 ColorMatrix1 明确为未校准恒等矩阵，预览偏暗/偏绿不能当作已校准色彩。
+历史实现 `tools/z12_to_dng.py` 曾解析 64 字节 Z12 头和 16 字节帧记录，将打包 12bit Bayer 样本原值写入未压缩 16bit DNG，标记 RGGB、WhiteLevel 4095、完整 ActiveArea 和默认四像素边距裁切。该独立实验性转换器已移除；当前 ColorMatrix1 明确为未校准恒等矩阵，预览偏暗/偏绿不能当作已校准色彩。
 
-实际真机样本经 FFmpeg 解码出图；DNG 像素区与 Z12 解包后的 4,602,072 字节样本 SHA-256 均为 `5475bef098fffdb8d6f0b846b8a3c8b5d03c73fabaa4854f178b788155e4aab3`。macOS `sips` 验证长时间无响应，未计入通过项。转换命令：`python tools/z12_to_dng.py INPUT.Z12 --output OUTPUT.DNG`，多帧会按序号拆成独立 DNG。
+实际真机样本曾经 FFmpeg 解码出图；DNG 像素区与 Z12 解包后的 4,602,072 字节样本 SHA-256 均为 `5475bef098fffdb8d6f0b846b8a3c8b5d03c73fabaa4854f178b788155e4aab3`。macOS `sips` 验证长时间无响应，未计入通过项。旧命令 `python tools/z12_to_dng.py INPUT.Z12 --output OUTPUT.DNG` 曾将多帧按序号拆成独立 DNG。
 
 ### 10-bit RAW 录制可行性补充（2026-12-04）
 
@@ -315,7 +315,7 @@ for i, value in enumerate(v):
 PY
 ```
 
-状态文件编号应取本次新产生的文件，不应直接假定是 `R12S000.BIN`。Z12 还需检查每个帧记录的 magic、大小、序号和像素范围，并用 `tools/z12_to_dng.py` 实际生成和打开 DNG。原厂 MOV 要从 `DCIM` 的实际子目录取出本次新文件，使用 FFprobe 检查流信息后，再由 FFmpeg **完整解码**；以下命令中的路径必须替换为实际文件：
+状态文件编号应取本次新产生的文件，不应直接假定是 `R12S000.BIN`。Z12 还需检查每个帧记录的 magic、大小、序号和像素范围，并验证解包后的 Bayer 样本及 DNG 输出。原厂 MOV 要从 `DCIM` 的实际子目录取出本次新文件，使用 FFprobe 检查流信息后，再由 FFmpeg **完整解码**；以下命令中的路径必须替换为实际文件：
 
 ```sh
 mcopy -o -i out/raw12_qemu/card.img@@4194304 \
@@ -836,7 +836,7 @@ QEMU 中 `0xc1d52d54`（队列 `+0x20`）读出 `0x01000013>0`，说明 NEF 队�
 
 修正后模块：`Z62APP-compress-async.BIN` 6,080 字节 SHA-256 `2cdf04eef031ecb1d47ccc9d26c2c8545b3c01fa81d7210c1bed36f6f21957ba`，`Z62APP-compress-native.BIN` 5,952 字节 SHA-256 `8a8ffc9e207a754cb5531dba7eb7e002ace2323b8fa4db50e427d305c249135a`。
 
-**NEF→DNG 转换器。** 新增 `tools/nef_to_dng.py`：从 C12S 读几何与预测种子，用独立标量 F0 解码 RAWC 为 12bit Bayer，再经 `z12_to_dng.write_dng` 写未压缩 16bit DNG。已对真机帧验证：`--stream artifacts/camera-nef-pass/RAWC_trim.bin --status artifacts/camera-nef-pass/C12S_fixed.bin --output frame.dng`，输出 1920×1080、2,073,600 样本、47.89%、RGGB，DNG 像素与 Z12 裁剪一致（`artifacts/camera-nef-pass/frame.dng`）。渲染画面为均匀暗场（源帧像素仅 251–392/4095，系拍摄时镜头盖或暗处所致，R12S 无撕裂、样本有变化，数据有效），色彩矩阵仍为未校准恒等，预览偏暗不属压缩问题。后续连续 ZRV 的多帧转换复用同一解码器。
+**NEF→DNG 转换器。** 历史实现 `tools/nef_to_dng.py` 曾从 C12S 读取几何与预测种子，用独立标量 F0 解码 RAWC 为 12bit Bayer，再写入未压缩 16bit DNG。该独立入口已移除，NEF 解码和 DNG 写入现由 `tools/zrv_to_dng.py` 内部复用。已对真机帧验证：`--stream artifacts/camera-nef-pass/RAWC_trim.bin --status artifacts/camera-nef-pass/C12S_fixed.bin --output frame.dng`，输出 1920×1080、2,073,600 样本、47.89%、RGGB，DNG 像素与 Z12 裁剪一致（`artifacts/camera-nef-pass/frame.dng`）。渲染画面为均匀暗场（源帧像素仅 251–392/4095，系拍摄时镜头盖或暗处所致，R12S 无撕裂、样本有变化，数据有效），色彩矩阵仍为未校准恒等，预览偏暗不属压缩问题。后续连续 ZRV 的多帧转换复用同一解码器。
 
 **结论：单帧 NEF 硬件无损压缩已在 Z6II 真机打通，这是连续 RAW 视频的关键前提。本次真机确认使用 async（异步入队 `0x103b7bc1`），即 z7ii 验证的原厂任务路径在 Z6II 成立**；native 同步直调未再单独上机，连续化基于 async。下一步为连续采集＋连续异步入队＋写卡流水线（见 movie_raw 移植蓝图）。两者共用同一预设与完成写回，差别仅在提交函数。
 

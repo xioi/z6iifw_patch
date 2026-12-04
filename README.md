@@ -12,6 +12,16 @@
 
 ## 稳定功能
 
+| 功能 | 模块内容 | 使用文档 |
+| --- | --- | --- |
+| 加载状态提示 | 在原厂设定根菜单显示模块加载状态 | [模块使用说明](docs/module-usage.md#加载状态提示) |
+| 竖屏 UI | 旋转 LCD 拍摄信息、触控区域和已适配菜单 | [模块使用说明](docs/module-usage.md#竖屏-ui) |
+| 解除录像时长限制 | 按存储卡容量计算普通录像可用时长 | [模块使用说明](docs/module-usage.md#解除录像时长限制) |
+| 固化视频方向 | 将开档时的机身姿态写入 MOV/MP4 视频轨元数据 | [模块使用说明](docs/module-usage.md#固化视频方向) |
+| 12bit / 10bit RAW 视频 | 连续 RAW 录制为 ZRV v13；12bit 为推荐模式，10bit 有性能限制 | [RAW 视频使用说明](docs/module-usage.md#raw-视频) |
+
+详细的安装、配置和使用步骤见[模块使用说明](docs/module-usage.md)。本次发布模块包含以上四项稳定功能及 RAW 视频功能；建议 RAW 视频使用 12bit 模式，10bit 性能说明和转码步骤见[RAW 视频章节](docs/module-usage.md#raw-视频)。
+
 ### 加载状态提示
 
 - 默认配置服务在非竖屏构建的原厂「设定」根菜单增加 `hacked by imjiong` 与 `Module config: ready` 两行，用于确认服务已加载。
@@ -82,15 +92,11 @@ macOS 可运行 `shasum -a 256 release/Z6_2_0170_loader.bin` 核对，Linux 使�
 ### 第三步：安装全功能模块
 
 1. 删除存储卡根目录已有的 `Z62APP.BIN`，不要直接依赖覆盖写入。
-2. 将项目提供的 `release/Z62APP.BIN` 复制到存储卡根目录，文件名保持不变。
+2. 将最新版 `release/Z62APP.BIN` 文件复制到存储卡根目录，文件名保持不变。
 3. 等待存储卡访问结束，关机后重新开机。
 4. 分别检查横屏、左右竖屏、菜单、拍摄参数调整、普通录像及视频回放。
 
-`release/Z62APP.BIN.json` 是电脑端核对功能配置与 SHA-256 的清单，不需要复制到相机。当前模块的 SHA-256 为：
-
-```text
-52260bcd40f7ff1141167c97673702c2556bcf9592f1d4b9db9d35850496fdf7
-```
+`release/Z62APP.BIN.json` 是电脑端核对功能配置与构建信息的清单，不需要复制到相机。
 
 ### 停用或恢复
 

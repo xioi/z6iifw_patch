@@ -115,7 +115,8 @@ python3 z62_extensions/tools/build.py --write-bench \
 ### 默认发布组合
 
 ```sh
-python z62_extensions/tools/build.py --portrait --movie --video-rotation
+python z62_extensions/tools/build.py --portrait --movie --video-rotation \
+  --raw12-video --output release/Z62APP.BIN --force
 ```
 
 默认生成：
@@ -249,7 +250,7 @@ shasum -a 256 \
   artifacts/Z62APP.BIN
 ```
 
-README 列出了固定加载器的校验值。当前稳定发布模块使用 `--portrait --movie --video-rotation`，SHA-256 为 `a6874523f365133a98ac6c892f9b1f0d9d210e446bbf1490b2af6ba842580d3a`；使用相同源码和工具链时应得到相同哈希。EVF 和其他研究功能不属于该发布配置。历史真机模块不包含本次大容量 UI 限幅修正，不能用旧配置名称或旧哈希代替当前产物。其他组合应记录自己的哈希，不要复制默认配置的哈希或真机结论。
+README 列出了固定加载器的校验值。当前发布模块使用 `--portrait --movie --video-rotation --raw12-video`，包含四项稳定功能和 ZRV v13 RAW 视频。RAW 视频建议使用 12bit；10bit 可选但存在性能问题。输出为 `release/Z62APP.BIN`；manifest 中的 `module_sha256` 是本地构建产物哈希。README 不固定记录模块 SHA，正式发布哈希由对应 GitHub Release 页面公布。EVF 和其他研究功能不属于该发布配置。不同源码或工具链生成的模块哈希可能不同，发布时应对实际附件重新计算 SHA-256。
 
 至少确认：
 

@@ -28,8 +28,9 @@ import mmap
 import wave
 from pathlib import Path
 
-from nef_to_dng import decode_nef
-from z12_to_dng import write_dng
+import numpy as np
+
+from verify_raw_compress import prefix_table, Bits
 
 ZRV_MAGIC = 0x3153525A
 ZRV_FRAME_MAGIC = 0x3152465A
@@ -38,6 +39,125 @@ ZRV_AUDIO_MAGIC = 0x3156415A
 Z62_TARGET = 0x01700062
 PAGE_BYTES = 4096
 DEFAULT_COLOR_PROFILE = Path(__file__).with_name('z62_liveview_color_profile.json')
+TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 10: 8}
+
+
+def decode_nef(stream, width, height, seed, version):
+    table = prefix_table(version)
+    bits = Bits(stream)
+    vertical = [[seed, seed], [seed, seed]]
+    raw = np.empty((height, width), dtype=np.uint16)
+    for y in range(height):
+        horizontal = [0, 0]
+        for x in range(width):
+            length, category = table[bits.peek(8)]
+            if not length:
+                raise ValueError(f'Invalid F0 prefix at sample {y * width + x}')
+            bits.read(length)
+            payload = bits.read(category)
+            difference = payload
+            if category and not (payload & (1 << (category - 1))):
+                difference -= (1 << category) - 1
+            predictor = vertical[y & 1][x] if x < 2 else horizontal[x & 1]
+            value = predictor + difference
+            if x < 2:
+                vertical[y & 1][x] = value
+            horizontal[x & 1] = value
+            raw[y, x] = value
+    return raw
+
+
+def pack_values(kind, values):
+    if isinstance(values, (bytes, bytearray)):
+        return bytes(values)
+    if isinstance(values, str):
+        return values.encode('ascii') + b'\0'
+    if isinstance(values, (int, np.integer)):
+        values = [values]
+    values = list(values)
+    if kind == 1:
+        return bytes(values)
+    if kind == 2:
+        raise ValueError('ASCII value must be str')
+    if kind in (3, 4):
+        return struct.pack('<' + ('H' if kind == 3 else 'I') * len(values), *values)
+    if kind in (5, 10):
+        fmt = '<' + ('I' if kind == 5 else 'i') * (2 * len(values))
+        return struct.pack(fmt, *(x for pair in values for x in pair))
+    raise ValueError(f'Unsupported TIFF field type {kind}')
+
+
+def write_dng(path, raw, force=False, profile=None, black_level=None, white_level=None,
+              source_bits=12, as_shot_neutral=None):
+    if path.exists() and not force:
+        raise FileExistsError(f'{path} exists; use --force to replace it')
+    height, width = raw.shape
+    if width % 2 or height % 2:
+        raise ValueError('Bayer dimensions must be even')
+    pixels = raw.astype('<u2', copy=False).tobytes()
+    matrix = profile['color_matrix'] if profile else ((1, 1), (0, 1), (0, 1), (0, 1),
+                                                       (1, 1), (0, 1), (0, 1), (0, 1),
+                                                       (1, 1))
+    if len(matrix) != 9:
+        raise ValueError('DNG ColorMatrix must contain nine rational values')
+    if source_bits not in (10, 12):
+        raise ValueError('Source bit depth must be 10 or 12')
+    if white_level is None:
+        white_level = ((1 << source_bits) - 1 if source_bits == 10 else
+                       profile.get('white_level', 4095) if profile else 4095)
+    illuminant = profile.get('calibration_illuminant', 21) if profile else 21
+    entries = [
+        (254, 4, 1, 0), (256, 4, 1, width), (257, 4, 1, height),
+        (258, 3, 1, 16), (259, 3, 1, 1), (262, 3, 1, 32803),
+        (271, 2, 0, 'NIKON CORPORATION'), (272, 2, 0, f'NIKON Z 6_2 (RAW{source_bits} probe)'),
+        (273, 4, 1, 0), (274, 3, 1, 1), (277, 3, 1, 1), (278, 4, 1, height),
+        (279, 4, 1, len(pixels)), (284, 3, 1, 1), (33421, 3, 2, (2, 2)),
+        (33422, 1, 4, bytes((0, 1, 1, 2))), (50706, 1, 4, bytes((1, 4, 0, 0))),
+        (50707, 1, 4, bytes((1, 1, 0, 0))), (50708, 2, 0, f'NIKON Z 6_2 RAW{source_bits}'),
+        (50710, 1, 3, bytes((0, 1, 2))), (50711, 3, 1, 1), (50717, 4, 1, white_level),
+        (50721, 10, 9, matrix), (50778, 3, 1, illuminant), (50829, 4, 4, (0, 0, height, width)),
+        (50830, 4, 2, (4, 4)), (50831, 4, 2, (width - 8, height - 8)),
+    ]
+    if profile or black_level is not None:
+        black_level = black_level if black_level is not None else profile['black_level']
+        if not 0 <= black_level < white_level:
+            raise ValueError('Black level must be between zero and the white level')
+        entries.append((50714, 4, 1, black_level))
+    neutral = as_shot_neutral if as_shot_neutral is not None else profile.get('as_shot_neutral') if profile else None
+    if neutral is not None:
+        if len(neutral) != 3:
+            raise ValueError('AsShotNeutral must contain three rational values')
+        entries.append((50728, 5, 3, neutral))
+    entries.sort(key=lambda entry: entry[0])
+    prepared = []
+    external = bytearray()
+    extra_base = 8 + 2 + len(entries) * 12 + 4
+    for tag, kind, count, value in entries:
+        if kind == 2:
+            count = len(value) + 1
+        payload = pack_values(kind, value)
+        if len(payload) != count * TYPE_SIZES[kind]:
+            raise ValueError(f'Bad TIFF field size for tag {tag}')
+        if len(payload) <= 4:
+            stored = payload + bytes(4 - len(payload))
+        else:
+            offset = extra_base + len(external)
+            external += payload
+            external += bytes(-len(external) % 4)
+            stored = struct.pack('<I', offset)
+        prepared.append([tag, kind, count, stored])
+    prefix = bytearray(struct.pack('<2sHI', b'II', 42, 8))
+    prefix += struct.pack('<H', len(prepared))
+    for tag, kind, count, stored in prepared:
+        prefix += struct.pack('<HHI', tag, kind, count) + stored
+    prefix += struct.pack('<I', 0) + external
+    pixel_offset = (len(prefix) + 63) & ~63
+    prefix += bytes(pixel_offset - len(prefix))
+    for index, entry in enumerate(prepared):
+        if entry[0] == 273:
+            struct.pack_into('<I', prefix, 8 + 2 + index * 12 + 8, pixel_offset)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(prefix + pixels)
 
 
 def zrv_effective_bits(header):
