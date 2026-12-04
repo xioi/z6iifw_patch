@@ -33,6 +33,18 @@
 #if Z62_MENU_PAGE_DIAG
 #include "menu_page_diag.h"
 #endif
+#ifndef Z62_MENU_SNAPSHOT_DIAG
+#define Z62_MENU_SNAPSHOT_DIAG 0
+#endif
+#if Z62_MENU_SNAPSHOT_DIAG
+#include "menu_snapshot_diag.h"
+#endif
+#ifndef Z62_MENU_SDK_TEST
+#define Z62_MENU_SDK_TEST 0
+#endif
+#ifndef Z62_RAW12_MENU_TEST
+#define Z62_RAW12_MENU_TEST 0
+#endif
 #ifndef Z62_MENU_EXTRA_ROWS
 #define Z62_MENU_EXTRA_ROWS 2
 #endif
@@ -49,6 +61,9 @@
 #include "raw12_hook_only.h"
 #endif
 #include "module_config.h"
+#if Z62_MENU_SDK_TEST
+#include "menu_sdk_test.c"
+#endif
 #if Z62_WITH_PORTRAIT
 #include "portrait_menu.c"
 #endif
@@ -87,6 +102,14 @@ z62_u32 z62_main(const struct z62_api *api)
 #if Z62_MENU_PAGE_DIAG
     z62_u32 menu_page_diag_result=menu_page_diag_install();
     if(menu_page_diag_result) return 0x100u+menu_page_diag_result;
+#endif
+#if Z62_MENU_SNAPSHOT_DIAG
+    z62_u32 menu_snapshot_diag_result=menu_snapshot_diag_install();
+    if(menu_snapshot_diag_result) return 0x110u+menu_snapshot_diag_result;
+#endif
+#if Z62_MENU_SDK_TEST
+    z62_u32 menu_sdk_test_result=menu_sdk_test_install();
+    if(menu_sdk_test_result) return 0x120u+menu_sdk_test_result;
 #endif
     return 0;
 }

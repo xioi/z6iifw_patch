@@ -45,6 +45,16 @@ python3 tools/analyze_zrv_source.py /path/to/Z62Vxxx.ZRV /path/to/Z62Vxxx.RST
 - 记录需区分直接静态证据、映射候选和语义推断；不得将字节片段相似、未确认函数边界或未实机验证的结果写成已确认行为。保留固件版本、输入哈希、工具版本/命令和输出位置等可复现信息。
 - 在研究过程中及时维护记录，不等到最终交付才补写。
 
+## 菜单静态快照诊断
+
+- 构建独立、只读的 Z6II C1.70 原厂页面固定地址采样模块：`python3 z62_extensions/tools/build.py --menu-snapshot-diag --no-module-config --output artifacts/menu-snapshot-diag-v1/Z62APP.BIN`。上机操作与 `MSDxxx.RST`/`.RSS` 格式见 `artifacts/menu-snapshot-diag-v1/README.md`。不与其它 UI/录像/诊断功能组合；它不打开自定义页面，也不解引用采集到的指针。未真机验证前不要宣称页面绑定可用。
+
+## 通用原生菜单 SDK 与 QEMU 测试
+
+- `z62_extensions/sdk/native_menu.h` 提供 Z6II C1.70 的两项/三项原生二级页构造、选择与返回绑定；`menu.h` 继续负责原厂设定根菜单行。插件只提供文本 ID、行 ID 和业务回调。当前自定义标题可传 0 以使用空白标题；不要把行用动态 ASCII ID 直接当作原生标题。
+- 独立 SDK 测试：`python3 z62_extensions/tools/build.py --menu-sdk-test --no-module-config --output artifacts/menu-sdk-qemu-v1/Z62APP.BIN`。RAW 菜单隔离测试：`python3 z62_extensions/tools/build.py --raw-menu-test --no-loaded-indicator --output artifacts/raw-menu-only-qemu-v1/Z62APP.BIN`；后者使用内存状态，不访问卡配置后端、不安装 RAW 采集 hooks，不能证明持久化或录像功能。
+- `tools/qemu_module_image.py` 将 Z62APP 转成 qemu-expeed 的可重定位 RAM 镜像；使用现有 `run_emulator.sh` 的加载/调用入口，不修改原厂固件镜像。原厂调用链与测试边界见 `docs/menu-refresh-qemu.md`。QEMU 通过不等于真机验证。
+
 ## 修改后的基本验证
 
 - Python 工具修改后运行 `python3 -m py_compile <修改的.py文件>`。

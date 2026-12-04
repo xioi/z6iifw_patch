@@ -981,6 +981,18 @@ HLP2 的 `applied=0` 与本只读模块行为相符，表示未调用配置复�
 
 RAW 菜单二级 Yes/No 页面调查、Z7II→Z6II 映射候选、Z6II C1.70 静态 descriptor 表和未验证项单独记录于 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md)。进一步确认原厂 setup 通过 `0x1063D8D3(kind=2,index)` 打开页面；该 helper 执行完整父/子对象替换、初始化与恢复，不是可裸调用的跳页 API。MPD v1 真机 RST/RSS 完整，60 秒内 `0xC2033520` 的 8 个 halfword 全零且稳定；这只说明后台采样窗口的值，尚无证据表明当时处于原厂 Yes/No 页。运行时页面对象仍待成对快照确认，因此不改 C 菜单实现、不生成猜测版页面模块。详见专题报告的诊断记录和复测条件。
 
+**SDK 自定义菜单接口（2026-12-03，静态设计，未真机验证；12-04 静态追踪补充见专题报告）。** 对照 `other_researches/z7ii-extensions/plugins/movie_raw/movie_raw_native_menu.h`：Z7II 的 RAW 多页菜单复制原厂 header/title/rows/maps/events 与 callback，写入空闲 page 对象，再调用 `0x1063ab75(2,1088)` 导航；这些地址及事件目标 `0x430` 属于 Z7II，不能移植到 Z6II。Z6II 顶层设定菜单已有 `sdk/menu.h` 的行安装能力，但本专题尚未确认 Z6II 二级页面对象、索引及回调 ABI。因此新增 `sdk/custom_menu.h`，仅定义常驻页面/条目树、选择与返回状态机以及调用者提供的 `present(context,page,selected)` 适配回调；接口本身不读写相机菜单内存、不调用原厂切页函数。`present` 必须由未来经独立验证的机型绑定实现，返回非零时不进入新页面。不能将此逻辑接口描述成已可在相机上显示二级菜单。用户明确要求不以 `plugins/portrait_menu.c` 的菜单设计为依据；旧 `module_config.h` 的 RAW choice 逻辑仍是未验证的独立实验，本次未修改或复用。
+
+**MSD v1 只读测试模块（2026-12-04，待真机验证）。** 新增独立 `--menu-snapshot-diag --no-module-config` 构建：仅每秒读取固定全局槽 `0xC181C598`、setup 对象 `0xB2BBC6C8`、header `0xC1853E24` 和索引表 `0xC2033520`，共 60 条；不解引用运行时指针、不安装菜单、不调用导航函数。`0xC181C598` 来自 `0x1063F4C6` 的 literal 与读取路径，只是候选槽，不等于已确认当前页对象。构建、样本格式、失败尝试和上机时间线见 [`raw-menu-choice-address-investigation.md`](raw-menu-choice-address-investigation.md) 与 `artifacts/menu-snapshot-diag-v1/README.md`；需要带原厂页面操作记录的真机 RST/RSS 才能继续判断。
+
+#### 一级菜单即时刷新 QEMU 对照
+
+2026-12-04 使用 `other_researches/qemu-expeed` 实际启动 Z6II C1.70，完成原厂 `Image review` 的二级页 OFF→ON→返回，再恢复 OFF。进一步读取活动回放页/row/widget，并在原一级页等价执行 setter 当前分支的字段与 dirty-flag 写入：数值保持 D2 但屏幕仍为 OFF，说明仅更新 widget 不足以即时重绘；该页 `+0x18` 为零，不能套用其它对象的事件 2。输入哈希、对象字段、失败尝试、截图路径和边界见 [`menu-refresh-qemu.md`](menu-refresh-qemu.md)。该实验不运行 SDK 模块，也未验证可裸调用的刷新函数。
+
+#### 通用二级菜单与 RAW 选项迁移
+
+`native_menu.h` 已用 QEMU 的原厂生命周期实现通用两项/三项二级页，RAW 生产配置改用该接口，不再使用旧错误父页/内部函数地址或手工刷新 widget。独立 SDK 测试和 RAW 内存状态隔离测试均验证 ON/OFF、返回刷新和选中恢复；自定义标题暂用空白描述，原生文本注册仍未完成。完整 RAW 引擎在 40 秒虚拟窗口内未从入口返回，隔离测试不覆盖该失败。命令、哈希、截图、失败尝试和后续条件见 [`menu-refresh-qemu.md`](menu-refresh-qemu.md) 与 `AGENTS.md`。
+
 #### Z7II ZRV 流式格式与码流兼容性
 
 Z7II `8916ac3` 的流式格式 v13 使用 `ZRS1`（磁盘字节序），文件头区域占 4096 字节。每个 `ZFR1` 由 64 字节头、真实码流与零填充组成，记录总长度向上取整至 4096 字节，头部第 15 字为 `1` 时表示 Nikon NEF 无损码流。上游 `zrv_cinemadng` 的 `zrv_stream.rs` 同时固定校验 Z7II 机型标识、源几何和源缓冲地址。完整文件的 `ZEND` 还要求各帧由 `ZAV1` 写入统计覆盖。Z62 当前文件采用同一魔数与帧头，但机型、几何、帧序号起点、填充和诊断块均有差异。
