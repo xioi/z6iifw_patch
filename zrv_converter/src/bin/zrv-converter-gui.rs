@@ -7,7 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver},
     thread,
 };
-use zrv_converter::{convert_file, ColorProfile, ConvertOptions};
+use zrv_converter::{convert_file, ColorProfile, ConvertOptions, DroppedFrameMode};
 
 enum GuiMessage {
     Progress(usize, usize),
@@ -20,6 +20,7 @@ struct App {
     wav: Option<PathBuf>,
     profile: Option<PathBuf>,
     force: bool,
+    dropped_frames: DroppedFrameMode,
     limit: String,
     status: String,
     progress: f32,
@@ -34,6 +35,7 @@ impl Default for App {
             wav: None,
             profile: None,
             force: false,
+            dropped_frames: DroppedFrameMode::default(),
             limit: String::new(),
             status: "请选择 ZRV 文件".into(),
             progress: 0.0,
@@ -118,6 +120,15 @@ impl eframe::App for App {
                         .unwrap_or_else(|| "内置 LiveView 配置".into()),
                 );
             });
+            ui.horizontal(|ui| {
+                ui.label("丢帧处理");
+                ui.selectable_value(
+                    &mut self.dropped_frames,
+                    DroppedFrameMode::DuplicatePrevious,
+                    "复制上一帧（默认）",
+                );
+                ui.selectable_value(&mut self.dropped_frames, DroppedFrameMode::Skip, "跳过");
+            });
             ui.checkbox(&mut self.force, "覆盖已有 DNG");
             ui.horizontal(|ui| {
                 ui.label("帧数限制");
@@ -135,6 +146,7 @@ impl eframe::App for App {
                 let wav = self.wav.clone();
                 let profile = self.profile.clone();
                 let force = self.force;
+                let dropped_frames = self.dropped_frames;
                 let limit = self.limit.parse::<usize>().ok().filter(|x| *x > 0);
                 let (tx, rx) = mpsc::channel();
                 self.receiver = Some(rx);
@@ -157,6 +169,7 @@ impl eframe::App for App {
                                     limit,
                                     force,
                                     export_wav: wav,
+                                    dropped_frames,
                                 },
                                 |done, total| {
                                     let _ = progress_tx.send(GuiMessage::Progress(done, total));
@@ -180,13 +193,18 @@ impl eframe::App for App {
 }
 
 fn configure_fonts(ctx: &egui::Context) {
-    let font_path = [
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/System/Library/Fonts/STHeiti Light.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    ]
-    .iter()
-    .find(|path| std::path::Path::new(path).is_file());
+    let windows_fonts = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    let candidates = [
+        windows_fonts.join("msyh.ttc"),
+        windows_fonts.join("simhei.ttf"),
+        PathBuf::from("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+        PathBuf::from("/System/Library/Fonts/STHeiti Light.ttc"),
+        PathBuf::from("/System/Library/Fonts/Hiragino Sans GB.ttc"),
+    ];
+    let font_path = candidates.iter().find(|path| path.is_file());
 
     let Some(font_path) = font_path else {
         return;

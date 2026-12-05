@@ -1,0 +1,111 @@
+name: Build and release ZRV Converter
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing tag to build and publish (for example v0.4.3)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            extension: .exe
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            extension: ''
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            extension: ''
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: zrv_converter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zrv_converter
+          key: ${{ matrix.target }}
+      - name: Test
+        run: cargo test --locked --features gui --target ${{ matrix.target }}
+      - name: Build CLI and GUI
+        run: cargo build --locked --release --features gui --bins --target ${{ matrix.target }}
+      - name: Package
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.extension }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "zrv-converter-$env:PLATFORM"
+          $dest = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          foreach ($binary in @('zrv-converter', 'zrv-converter-gui')) {
+            Copy-Item "target/$env:TARGET/release/$binary$env:EXE" $dest
+          }
+          Copy-Item README.md, README.profile.json $dest
+          Copy-Item ../LICENSE $dest
+          New-Item -ItemType Directory -Path ../dist -Force | Out-Null
+          foreach ($binary in @('zrv-converter', 'zrv-converter-gui')) {
+            $asset = "../dist/$binary-$env:PLATFORM$env:EXE"
+            Copy-Item "target/$env:TARGET/release/$binary$env:EXE" $asset
+            $binaryHash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$binaryHash  $(Split-Path $asset -Leaf)" | Set-Content "$asset.sha256" -Encoding ascii
+          }
+          if ($env:RUNNER_OS -eq 'Windows') {
+            $archive = "../dist/$name.zip"
+            Compress-Archive -Path $dest -DestinationPath $archive
+          } else {
+            $archive = "../dist/$name.tar.gz"
+            tar -czf $archive -C $env:RUNNER_TEMP $name
+            if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          }
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $archive -Leaf)" | Set-Content "$archive.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zrv-converter-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: zrv-converter-*
+          merge-multiple: true
+          path: dist
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+          fi
+          gh release upload "$TAG" dist/* --clobber

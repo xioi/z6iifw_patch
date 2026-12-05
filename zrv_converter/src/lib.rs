@@ -48,9 +48,18 @@ impl ColorProfile {
         Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
     pub fn liveview_default() -> Result<Self, Error> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.profile.json");
-        Self::from_path(&path)
+        Ok(serde_json::from_str(include_str!(
+            "../README.profile.json"
+        ))?)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum DroppedFrameMode {
+    Skip,
+    #[default]
+    DuplicatePrevious,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +70,7 @@ pub struct ConvertOptions {
     pub limit: Option<usize>,
     pub force: bool,
     pub export_wav: Option<PathBuf>,
+    pub dropped_frames: DroppedFrameMode,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -78,6 +88,9 @@ pub struct ConvertReport {
     pub dng_bits: u32,
     pub zrv_version: u32,
     pub frames: usize,
+    pub dropped_frames: DroppedFrameMode,
+    pub duplicated_frames: usize,
+    pub leading_missing_frames: u32,
     pub ordinals: Vec<u32>,
     pub color_matrix: String,
     pub black_level: Option<u32>,
@@ -704,6 +717,32 @@ pub fn export_wav_file(input: &Path, output: &Path, force: bool) -> Result<WavRe
     )
 }
 
+fn output_frames(
+    frames: &[Frame],
+    records: u32,
+    mode: DroppedFrameMode,
+    limit: Option<usize>,
+) -> Vec<(u32, usize)> {
+    let mut plan = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        let end = if mode == DroppedFrameMode::DuplicatePrevious {
+            frames
+                .get(index + 1)
+                .map(|next| next.ordinal - 1)
+                .unwrap_or(records)
+        } else {
+            frame.ordinal
+        };
+        for ordinal in frame.ordinal..=end {
+            if plan.len() == limit.unwrap_or(usize::MAX) {
+                return plan;
+            }
+            plan.push((ordinal, index));
+        }
+    }
+    plan
+}
+
 pub fn convert_file(
     input: &Path,
     options: &ConvertOptions,
@@ -746,11 +785,29 @@ pub fn convert_file(
     let mut summary = StreamSummary::default();
     let mut audio_blocks = Vec::new();
     let frames = parse_stream(&data, &mut summary, &mut audio_blocks)?;
-    let total = frames.len().min(options.limit.unwrap_or(usize::MAX));
+    let plan = output_frames(
+        &frames,
+        summary.records,
+        options.dropped_frames,
+        options.limit,
+    );
+    let total = plan.len();
+    let leading_missing_frames = frames
+        .first()
+        .map(|f| f.ordinal - 1)
+        .unwrap_or(summary.records);
+    let mut duplicated_frames = 0;
     let mut outputs = Vec::new();
     let mut ordinals = Vec::new();
-    for (i, f) in frames.into_iter().take(total).enumerate() {
-        let raw = decode_nef(&f.payload, width as usize, height as usize, 512, 4)?;
+    let mut cached_index = None;
+    let mut raw = Vec::new();
+    for (i, (ordinal, index)) in plan.into_iter().enumerate() {
+        let f = &frames[index];
+        if cached_index != Some(index) {
+            raw = decode_nef(&f.payload, width as usize, height as usize, 512, 4)?;
+            cached_index = Some(index);
+        }
+        duplicated_frames += usize::from(ordinal != f.ordinal);
         if raw.iter().any(|x| *x as u32 > white) {
             return Err(Error::Invalid(format!(
                 "frame {} exceeds white level",
@@ -764,7 +821,7 @@ pub fn convert_file(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("frame"),
-            f.ordinal,
+            ordinal,
             options
                 .output
                 .extension()
@@ -789,7 +846,7 @@ pub fn convert_file(
             options.force,
         )?;
         outputs.push(path);
-        ordinals.push(f.ordinal);
+        ordinals.push(ordinal);
         progress(i + 1, total);
     }
     let wav = if let Some(p) = &options.export_wav {
@@ -819,6 +876,9 @@ pub fn convert_file(
         dng_bits: 16,
         zrv_version: 13,
         frames: outputs.len(),
+        dropped_frames: options.dropped_frames,
+        duplicated_frames,
+        leading_missing_frames,
         ordinals,
         color_matrix: options
             .profile
@@ -960,6 +1020,99 @@ mod tests {
         bits.chunks(8)
             .map(|chunk| chunk.iter().fold(0u8, |v, b| (v << 1) | *b))
             .collect()
+    }
+
+    #[test]
+    fn dropped_frame_conversion() {
+        let dir = std::env::temp_dir().join(format!("zrv-gap-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut data = vec![0u8; PAGE];
+        let header = [
+            ZRV_MAGIC, 13, TARGET, 64, 1920, 1080, 2880, 12, 24, 1, 0x02010100, 1920, 1080, 0, 0,
+            12,
+        ];
+        for (i, value) in header.iter().enumerate() {
+            data[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut block = |words: [u32; 16], payload: &[u8], padded: bool| {
+            let start = data.len();
+            for value in words {
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+            data.extend_from_slice(payload);
+            if padded {
+                data.resize(start + align_page(64 + payload.len()), 0);
+            }
+        };
+        for ordinal in 1..=5 {
+            let payload = if ordinal == 2 || ordinal == 4 {
+                encode_f0(&vec![512 + ordinal as u16; 1920 * 1080], 1920, 1080, 512)
+            } else {
+                Vec::new()
+            };
+            let mut words = [0; 16];
+            words[0] = FRAME_MAGIC;
+            words[1] = 64;
+            words[2] = payload.len() as u32;
+            words[3] = ordinal;
+            words[15] = if payload.is_empty() { 3 } else { 1 };
+            block(words, &payload, true);
+        }
+        let mut audio = [0; 16];
+        audio[0] = AUDIO_MAGIC;
+        audio[1] = 64;
+        audio[2] = PAGE as u32;
+        audio[4] = 5;
+        audio[7] = 1;
+        audio[8] = 48000;
+        audio[9] = 2;
+        audio[10] = 16;
+        let mut timing = vec![0u8; 60];
+        for i in 0..5 {
+            timing[i * 12 + 8..i * 12 + 12].copy_from_slice(&1u32.to_le_bytes());
+        }
+        block(audio, &timing, true);
+        let mut footer = [0; 16];
+        footer[0] = END_MAGIC;
+        footer[1] = 64;
+        footer[2] = 1;
+        footer[3] = 5;
+        footer[4] = 5;
+        block(footer, &[], false);
+        let input = dir.join("input.zrv");
+        fs::write(&input, data).unwrap();
+        let mut options = ConvertOptions {
+            output: dir.join("frame.dng"),
+            profile: None,
+            black_level: None,
+            limit: None,
+            force: false,
+            export_wav: Some(dir.join("audio.wav")),
+            dropped_frames: DroppedFrameMode::default(),
+        };
+        let report = convert_file(&input, &options, |_, _| {}).unwrap();
+        assert_eq!(report.ordinals, vec![2, 3, 4, 5]);
+        assert_eq!(report.duplicated_frames, 2);
+        assert_eq!(report.leading_missing_frames, 1);
+        assert_eq!(report.output_sha256[0], report.output_sha256[1]);
+        assert_eq!(report.output_sha256[2], report.output_sha256[3]);
+        assert_ne!(report.output_sha256[0], report.output_sha256[2]);
+        assert_eq!(report.wav.unwrap().sample_frames, 10000);
+        options.output = dir.join("skip.dng");
+        options.export_wav = None;
+        options.dropped_frames = DroppedFrameMode::Skip;
+        assert_eq!(
+            convert_file(&input, &options, |_, _| {}).unwrap().ordinals,
+            vec![2, 4]
+        );
+        options.output = dir.join("limit.dng");
+        options.limit = Some(2);
+        options.dropped_frames = DroppedFrameMode::default();
+        assert_eq!(
+            convert_file(&input, &options, |_, _| {}).unwrap().ordinals,
+            vec![2, 3]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

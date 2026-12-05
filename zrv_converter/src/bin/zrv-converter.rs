@@ -1,6 +1,8 @@
 use clap::Parser;
 use std::path::PathBuf;
-use zrv_converter::{convert_file, export_wav_file, ColorProfile, ConvertOptions};
+use zrv_converter::{
+    convert_file, export_wav_file, ColorProfile, ConvertOptions, DroppedFrameMode,
+};
 
 #[derive(Parser)]
 #[command(about = "Convert ZRV v13 RAW video to DNG frames")]
@@ -20,6 +22,8 @@ struct Args {
     limit: usize,
     #[arg(long)]
     force: bool,
+    #[arg(long, value_enum, default_value = "duplicate-previous")]
+    dropped_frames: DroppedFrameMode,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         force: args.force,
         export_wav: args.wav,
+        dropped_frames: args.dropped_frames,
     };
     let report = convert_file(&args.input, &options, |done, total| {
         eprintln!("{done}/{total}")
