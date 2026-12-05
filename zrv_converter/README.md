@@ -1,3 +1,5 @@
+**中文** | [English](README.en.md)
+
 # ZRV 转换器
 
 这是 ZRV v13 转 DNG 的 Rust 实现，包含可复用的 `zrv_converter` 库和两个可执行程序：

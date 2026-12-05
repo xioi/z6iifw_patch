@@ -63,7 +63,7 @@ jobs:
           foreach ($binary in @('zrv-converter', 'zrv-converter-gui')) {
             Copy-Item "target/$env:TARGET/release/$binary$env:EXE" $dest
           }
-          Copy-Item README.md, README.profile.json $dest
+          Copy-Item README.md, README.en.md, README.profile.json $dest
           Copy-Item ../LICENSE $dest
           New-Item -ItemType Directory -Path ../dist -Force | Out-Null
           foreach ($binary in @('zrv-converter', 'zrv-converter-gui')) {

@@ -1,0 +1,107 @@
+[中文](README.md) | **English**
+
+# Z6II Firmware Patch
+
+A native SD module loader and extension module for the **Nikon Z 6II running C firmware 1.70**. This project is not affiliated with Nikon. It supports only this camera and firmware version.
+
+## Purpose
+
+Install the SD module loader through a one-time firmware update. After that, update extensions by replacing `Z62APP.BIN` in the memory card root, without reflashing the entire firmware. The loader validates modules, performs relocation and cache synchronization, and tries `B:\Z62APP.BIN` followed by `A:\Z62APP.BIN`.
+
+Modifying firmware and running native modules can cause freezes, data loss, or failure to start. Back up your files and charge the battery before installation.
+
+`--raw12-video-hplus-table` is a dangerous, unverified experimental option. At recording startup, it invokes a candidate native H+ index-1 mode-table loader, which may affect the imaging pipeline, freeze the camera, or cause a restart. It is intended only for brief developer tests on an empty card with the risks understood. Power-cycle after a failure; do not use it for everyday shooting.
+
+## Stable features
+
+| Feature | Behavior | Instructions |
+| --- | --- | --- |
+| Load status indicator | Shows module load status in the native Setup menu | [Module guide](docs/module-usage.en.md#load-status-indicator) |
+| Portrait UI | Rotates LCD shooting information, touch regions, and supported menus | [Module guide](docs/module-usage.en.md#portrait-ui) |
+| Recording duration limit removal | Calculates normal-movie recording time from card capacity | [Module guide](docs/module-usage.en.md#recording-duration-limit-removal) |
+| Video orientation metadata | Records camera orientation at file creation in MOV/MP4 track metadata | [Module guide](docs/module-usage.en.md#video-orientation-metadata) |
+| 12-bit / 10-bit RAW video | Records continuous RAW to ZRV v13; 12-bit is recommended, while 10-bit has performance limitations | [RAW video guide](docs/module-usage.en.md#raw-video) |
+
+See the [module guide](docs/module-usage.en.md) for installation, configuration, and usage. The release module includes the four features above plus RAW video. Use 12-bit RAW when possible; see the [RAW video section](docs/module-usage.en.md#raw-video) for 10-bit limitations and conversion instructions.
+
+### Load status indicator
+
+- In builds without portrait UI, the default configuration service adds `hacked by imjiong` and `Module config: ready` to the native Setup menu to indicate that the service loaded.
+- Portrait builds reuse the shared configuration storage and API without starting a second root-menu publishing task, avoiding competition with the portrait menu.
+- Build with `--no-loaded-indicator` to hide the indicator or `--no-module-config` to disable the service menu entry. The shared configuration API is the module SDK's default configuration backend.
+
+### Portrait UI
+
+- Rotates rear-screen shooting information and supported menus according to camera orientation.
+- Maps shooting touch regions and supports a 4×3 i menu and some secondary settings pages.
+- The scene image retains its original orientation. The main MENU, playback, and unsupported overlays retain their native layout.
+
+### Recording duration limit removal
+
+- Normal-movie duration state uses card-capacity estimates instead of the native 29-minute-59-second limit.
+- The display is capped at `999 min 59 sec`; the recording task retains the actual capacity value.
+- Storage space, file-count, battery, and overheating limits remain effective. Special paths such as 100/120p are outside this feature's scope.
+
+### Video orientation metadata
+
+- Normal internal MOV/MP4 recording latches camera orientation when opening a file and writes it to the video track display matrix.
+- Rotating the camera during recording does not change the current file's orientation. Orientation is sampled again when native file splitting opens the next file.
+- Pixels are neither re-encoded nor rotated. Playback software must support track orientation metadata.
+
+### 10-bit / 12-bit RAW video
+
+- Continuous RAW is saved in ZRV v13. Select 10-bit or 12-bit effective depth in the camera menu; 10-bit shifts captured RAW samples right by two bits before storage.
+- 10-bit recording currently has performance issues that may affect sustained recording and frame acquisition. Do not assume the same performance as 12-bit.
+- The remaining-time display does not account for actual RAW video size or write speed and is not a guarantee of available ZRV recording time.
+- Testing has covered a limited range of cards: 1080p24 and 1080p30 can record to SD cards. Higher resolutions or frame rates require faster cards and have not been fully validated across modes and card types. Results may vary with the card, scene, and settings.
+- RAW video is separate from normal MOV/MP4 recording. Make a short test recording and verify readability and card speed before important use.
+
+## Installation
+
+### Requirements
+
+1. A Nikon Z 6II running **C 1.70**.
+2. Nikon's original `Z6_2_0170.bin` update package; stock firmware is not distributed with this project.
+3. A backed-up memory card and Python 3 on your computer. The generator uses only the Python standard library: **no K8, `key.json`, NumPy, or compiler is required**.
+
+### Step 1: Generate loader firmware
+
+Run from the repository root:
+
+```sh
+python3 tools/build_loader_firmware.py /path/to/Z6_2_0170.bin \
+  --output release/Z6_2_0170_loader.bin
+```
+
+Replace the input path with the actual stock file. The script checks its hash, applies the embedded binary loader patch, and verifies module CRCs, package CRC, signature, and decrypted readback. Output is written only after all checks pass.
+
+The expected SHA-256 for the current loader output is:
+
+```text
+aa5e2e8599f9126e92476c64e7de7c966d662d101e7d9ab19a358d1bb19ceacf
+```
+
+On macOS, check with `shasum -a 256 release/Z6_2_0170_loader.bin`; on Linux use `sha256sum`. If output already exists, add `--force` after confirming it may be replaced. The script will not overwrite the stock input firmware.
+
+### Step 2: Install the loader
+
+1. Copy `Z6_2_0170_loader.bin` to the memory card root.
+2. Disconnect USB, then select Setup menu → Firmware version → Update on the camera and confirm.
+3. Delete the loader update package from the card after installation.
+
+Skip this step if the same loader is already installed.
+
+### Step 3: Install the full module
+
+1. Delete the existing `Z62APP.BIN` from the card root rather than relying on overwrite-in-place.
+2. Copy the latest `release/Z62APP.BIN` to the card root without renaming it.
+3. Wait for card activity to finish, then turn the camera off and back on.
+4. Check landscape, both portrait orientations, menus, shooting parameter adjustments, normal recording, and playback.
+
+`release/Z62APP.BIN.json` is a computer-side manifest for checking build information and enabled features. Do not copy it to the camera.
+
+### Disable or restore
+
+- **Disable extensions:** delete `Z62APP.BIN` from the card root, shut down completely, and restart.
+- **Remove the loader:** install Nikon's original Z6II C 1.70 firmware package.
+- **Module failure:** turn the camera off, remove the card, and restart. Do not remove a card while it is being accessed.

@@ -1,3 +1,5 @@
+**中文** | [English](README.en.md)
+
 # Z6II Firmware Patch
 
 适用于 **Nikon Z 6II、C 固件 1.70** 的原生 SD 模块加载器与扩展模块。项目与尼康官方无关，仅支持这一机型和版本，不要用于其他相机或固件。

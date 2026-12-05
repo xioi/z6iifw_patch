@@ -1,3 +1,5 @@
+**中文** | [English](module-usage.en.md)
+
 # 模块使用说明
 
 本文对应 `release/Z62APP.BIN` 的发布组合：加载状态提示、竖屏 UI、解除普通录像时长限制、固化 MOV/MP4 视频方向，以及 ZRV v13 RAW 视频。该模块面向 Nikon Z 6II C 1.70；不要用于其他机型或固件版本。
@@ -46,6 +48,59 @@ RAW 视频已包含在本次发布模块中，使用 `--raw12-video` 构建。�
 
 ZRV v13 是相机写出的连续 RAW 容器，不是 DNG，也不是可直接播放的视频。它保留帧记录、时间/写入诊断信息以及可选的音频和白平衡元数据。相机菜单可选择 OFF、12bit 或 10bit；10bit 是先把采集到的 12bit RAW 样本右移两位，再交给原厂 12bit NEF 无损压缩路径，并非传感器原生 10bit 读出。v13 头部的有效位深字段用于让转码器按 10bit 或 12bit 解释数据范围。
 
+### 使用 Rust 版本 `zrv_converter` 转码
+
+`zrv_converter/` 提供共享转换库、命令行程序 `zrv-converter` 和 egui 图形界面 `zrv-converter-gui`，不依赖 Python。它将 ZRV v13 解码为未压缩 Bayer DNG 序列，支持 12bit／10bit、逐帧白平衡元数据、WAV 音频导出和丢帧补偿；不会直接生成 MOV/MP4，也不会对画面做去马赛克或自动白平衡校正。
+
+#### 获取与启动
+
+在项目 GitHub Release 提供的转换器附件中，按电脑选择 Windows x86_64、macOS Intel x86_64 或 macOS Apple Silicon arm64 压缩包。解压后包含 CLI、GUI、中文说明及色彩配置文件。Windows 运行 `zrv-converter-gui.exe`；macOS 在解压目录运行 `./zrv-converter-gui`。当前发布包未签名或公证。
+
+也可从源码编译，在仓库根目录运行：
+
+```sh
+cd zrv_converter
+cargo build --release --features gui --bins
+./target/release/zrv-converter-gui
+```
+
+两个程序生成在 `zrv_converter/target/release/`；Windows 文件名带 `.exe`。详细编译及发布说明见 [Rust 转换器 README](../zrv_converter/README.md)。
+
+#### 图形界面
+
+1. 选择输入的 ZRV 文件。
+2. 选择 DNG 输出文件名前缀，例如新建输出目录中的 `frames.dng`，实际生成 `frames-0001.dng` 等文件。
+3. 如需音频，在「音频 WAV」中选择输出路径；未选择时不导出音频。
+4. 选择「丢帧处理」：默认「复制上一帧」，也可选择「跳过」。按需设置色彩配置、帧数限制及覆盖选项。
+5. 点击「开始转换」，等待后台转换完成，再将 DNG 序列导入支持 RAW 的软件处理。
+
+#### 命令行
+
+以下命令在解压目录执行；Windows PowerShell 将 `./zrv-converter` 换为 `.\zrv-converter.exe`。
+
+```sh
+# 转换 DNG，并导出音频；默认复制上一帧补偿丢帧
+./zrv-converter /path/to/Z62V000.ZRV \
+  --output /path/to/output/frames.dng --wav /path/to/output/audio.wav
+
+# 跳过缺帧
+./zrv-converter /path/to/Z62V000.ZRV \
+  --output /path/to/output/frames.dng --dropped-frames skip
+
+# 小样本转换：最多输出 100 幅 DNG（包含补帧）
+./zrv-converter /path/to/Z62V000.ZRV \
+  --output /path/to/output/frames.dng --limit 100
+
+# 仅导出音频
+./zrv-converter /path/to/Z62V000.ZRV --wav /path/to/output/audio.wav
+```
+
+默认色彩配置嵌入程序，无需另行选择。`--color-profile PATH` 可指定配置 JSON，`--black-level N` 可覆盖黑电平，`--force` 允许覆盖同名输出。ZRV 中的白平衡增益会用于各帧 DNG 的 `AsShotNeutral`；没有白平衡记录时使用配置中的默认值。
+
+丢帧补偿依据 ZRV 的缺帧记录：`--dropped-frames duplicate-previous`（默认）复制最近有效帧的像素和白平衡，支持连续缺帧及末尾缺帧，不进行运动插值。开头没有上一帧的缺帧会跳过；全片没有有效帧时不输出 DNG。`skip` 模式不补帧，文件名保留原始帧号间隙。CLI 的 JSON 报告包含输出总帧数、补帧数、开头缺帧数及文件哈希。
+
+WAV 始终按完整录制时间轴导出，不随 `--limit` 或跳过模式缩短。若把跳过模式的 DNG 当成无间隙序列播放，画面时长会缩短；开头缺帧也需要按原始帧号对齐音频。建议先转换少量帧检查颜色和位深，再导出完整序列。
+
 ### 使用 `zrv_to_dng.py` 转码
 
 `tools/zrv_to_dng.py` 将 ZRV v13 逐帧拆解、解码并写为未压缩 DNG 序列。每个 DNG 保存一幅 Bayer RAW 图像；工具不会把序列重新编码成 MOV，也不会对 RAW 做降噪、去马赛克、色彩渲染或自动白平衡校正。应在支持 RAW/DNG 的软件中继续处理这些文件。
@@ -55,17 +110,6 @@ ZRV v13 是相机写出的连续 RAW 容器，不是 DNG，也不是可直接播
 ```sh
 python3 tools/zrv_to_dng.py /path/to/Z62V000.ZRV --output /path/to/frames.dng
 ```
-
-Rust 版本位于 `zrv_converter/`，提供共享库、CLI 和 egui 图形界面。CLI 转码器复用同一 Rust 库：
-
-```sh
-cd zrv_converter
-cargo run --release --bin zrv-converter -- \
-  /path/to/Z62V000.ZRV --output /path/to/frames.dng
-cargo run --release --features gui --bin zrv-converter-gui
-```
-
-`zrv-converter-gui` 提供输入 ZRV、DNG 文件名前缀、色彩配置、帧数限制和覆盖选项，并在后台转换时显示进度。Python 版本继续作为兼容性参考和研究验证工具；Rust CLI 与 GUI 不依赖 Python。
 
 输出将采用 `frames-0001.dng`、`frames-0002.dng` 这样的序号文件名。输出路径指定的是文件名前缀；建议先创建独立输出目录，确保磁盘空间足够，并避免与已有帧文件重名。加 `--limit N` 可只转换前 N 个有效帧，适合先做小样本检查；加 `--force` 才会覆盖已存在的同名 DNG。
 
