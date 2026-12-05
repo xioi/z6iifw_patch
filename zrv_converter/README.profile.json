@@ -1,0 +1,16 @@
+{
+  "name": "NIKON Z 6_2 LiveView RAW, LibRaw auto-WB reference",
+  "source": "Z62V000.ZRV ordinal 130, confirmed RGGB rendering",
+  "color_matrix": [
+    [9943, 10000], [-3269, 10000], [-839, 10000],
+    [-5323, 10000], [13269, 10000], [2259, 10000],
+    [-1198, 10000], [2083, 10000], [7557, 10000]
+  ],
+  "black_level": 252,
+  "white_level": 4095,
+  "as_shot_neutral": [[618, 1000], [1, 1], [618, 1000]],
+  "calibration_illuminant": 21,
+  "cfa": "RGGB",
+  "white_balance_reference_gains": [832, 512, 512, 832],
+  "white_balance_note": "AsShotNeutral at reference gains was matched to LibRaw 0.27.1 auto-WB rendering. Per-frame register-derived values are scaled to this reference."
+}

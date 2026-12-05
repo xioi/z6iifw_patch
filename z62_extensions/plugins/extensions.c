@@ -57,6 +57,9 @@
 #if Z62_WITH_RAW12
 #include "raw12.h"
 #endif
+#if Z62_PORTRAIT_POPUP_DIAG
+static void portrait_popup_export_step(void);
+#endif
 #if Z62_WITH_RAW12_HOOK_ONLY
 #include "raw12_hook_only.h"
 #endif

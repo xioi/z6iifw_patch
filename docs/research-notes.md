@@ -1107,3 +1107,73 @@ ARM 构建成功。主机用模拟寄存器运行 C 模式与选槽逻辑，覆�
 - Z7II 加载器与模块：`other_researches/z7ii-extensions/host/`、`sdk/`、`plugins/`
 - Z6II 模拟器：`other_researches/qemu-expeed/`
 - K8 与固件重签：主项目 `nikon-fw-key-tool/RESEARCH.md`
+
+## 拍摄参数弹出页诊断（2026-12-05）
+
+用户确认最小 LIVE_UPDATE 透传加 invalidation 可以自动旋转且录制 ZRV 正常，随后将拍摄触控方向来源从未更新的 live_orientation 改为 orientation_read 后触控正常。但快门/光圈增减弹出页仍横屏；将 DIAL 纳入首次布局方向初始化后真机无变化。不能据此认定弹出页属于 DIAL，既有“参数页需单独识别”的限制仍成立。此前关于双 GUI hook 递归和 RAW 带宽不足的解释没有证据：GUI_UPDATE_SLOT 与 LIVE_UPDATE 是同一槽，portrait 构建排除了独立 histogram 安装，完整 hook 冲突的具体根因尚未定位。
+
+新增 --portrait-popup-diag，仅允许与 --portrait-live-invalidate-probe-hook --raw12-video 组合。首次拍摄页触摸后，图形回调记录最多 128 条、每条 24 words 的状态/消息快照；原有 RAW worker 在非录像且采样结束后导出 B:\\Z62UI.BIN（打开失败尝试 A 卷），不创建额外任务、不从绘图回调写文件。文件前 8 words：magic 0x31495055、版本 1、记录数、记录宽度 24，其余保留。记录含 app/root、current_page、snapshot 三字节、菜单任务状态/请求、i 菜单状态/variant、绘制 target/output/orientation、消息 command/completion/payload 地址与经 RAM 范围检查后的前 8 words。只采一轮；固定文件名会覆盖旧日志。文件 API 失败暂未提供用户可见错误提示。
+
+构建命令（z62_extensions 下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --portrait-popup-diag --raw12-video --no-loaded-indicator --output artifacts/raw-video-popup-diag-20261205/Z62APP.BIN。产物 SHA-256 ccdf945190294fb58800db2c73ab0075e9c4efcdde9b5c92197940ec927822f3。编译及 diff 空白检查通过，真机采样/文件导出尚待验证；此产物不是弹出页旋转修复版。测试时开机后首次触摸直接选择快门/光圈，保持页面数秒，不录像，取回 Z62UI.BIN；日志可能在页面切换前耗尽，须根据实际内容评估覆盖范围。
+
+真机 Z62UI.BIN 首轮回传为 12320 字节，header=(0x31495055,1,128,24)。前 27 条为 app=0/root=0xc1821b50/page=LIVE，后 101 条为 app=12/root=0xc1821e7c/page=OTHER；LCD 输出=1，方向=1。已直接确认被测弹出流程进入应用 12，并被 current_page 排除。app=12 的记录仅包括切换 surface/target、14 条 0x32 和 77 条 0x17 清理，没有 0x34/0x37/0x38 文本或 0x19 图像绘制；不能由此确认调节控件布局，不能把 app=12 直接映射为 DIAL。
+
+诊断 v2 只记录 app=12/root=0xc1821e7c、LCD target=2 的 0x13/16/19/1a/1c/34/37/38 命令，跳过切页清理，保持最多128条。文本记录的最后8 words 改为描述符偏移 8/28/2c/5c/60/64/94/ac（十六进制）的值，文件版本变为2。输出 artifacts/raw-video-popup-diag-v2-20261205/Z62APP.BIN，SHA-256 ac1ff1e72058488e9e2b06056a8cb968463f0b371c9822d6a28181eaeb780992。对应构建及 git diff --check 通过，待真机采样；仍非旋转修复版。
+
+诊断 v2 真机回传为12320字节，版本2、128条，均为app=12/root=0xc1821e7c/target=2/output=1/orientation=1。命令分布：0x1a 51条、0x34 32条、0x13 26条、0x37 14条、0x16 5条；文字完成入口0x106bc127，图形完成入口0x105ab87f。捕获到下方调节按钮矩形(x=204/454,y_bottom=75,w=62,h=46)、旁侧按钮(x=94/548,y_bottom=75,w=78,h=46)，以及相应位图和文本。证明应用12有现有渲染器可处理的图元，不证明所有参数变体均共用此对象。
+
+候选适配限定app=12且APP_ROOTS[12]=0xc1821e7c、snapshot=0、原厂菜单/回放未接管时归入EXTERNAL_SETTING。复用该路径的整页2/3缩放、EXTERNAL_SHIFT布局、文字/位图旋转及触控逆映射，不安装新事件/更新hook，不写应用对象。产物artifacts/raw-video-parameter-popup-20261205/Z62APP.BIN，SHA-256 b8d445dba1a5877204cd397dfc5ea03a02e598a59780d323047268b3fcde55ed；构建参数为--portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator，诊断关闭。实际构建与diff检查通过，尚待真机验证控件布局、文字、增减触控和退出恢复；未证明打开弹出页后再次转动会触发原厂完整重绘。
+
+用户确认应用12适配后快门调节页正确，光圈/ISO仍横屏，且调节页打开后转回横屏不会自动旋转。尚不能将光圈/ISO归入同一对象。诊断v3取消app=12限制，只排除拍摄app=0，保持128条图元上限；延长至RAW worker的2000次非录像采样调用，每20次记录一个时间线项（最多128项）。时间线每项6 words：worker次数、app、root（app<16）、orientation、output、总portrait_draw调用计数。draw计数只说明图形活动，不证明参数页完整重绘。文件header版本3，word4为时间线数，word5为6，word6为时间线偏移（word单位，3080）。即使图元记录满也继续时间线，不新增任务、不调用UI函数。输出artifacts/raw-video-popup-diag-v3-20261205/Z62APP.BIN，SHA-256 e6df2f82b5efb9ff38069f5d469703fe9b78e5692e0e2e98733de9f909517f13；沿用v2构建选项，py_compile/实际构建/diff检查通过，真机待测。采样分别重启测试光圈和ISO，打开后转横屏再转竖屏，等待至少30秒取日志；时间窗口是任务迭代而非保证的墙钟时长。
+
+诊断v3回传 apartue.BIN 与 iso.BIN 均14720字节、128条图元及100条时间线。光圈app=11、ISO app=13，root均0xc1821e7c；图元的增减按钮矩形与快门一致（x=204/454,y_bottom=75,w=62,h=46）。光圈时间线方向0→1→0→1，转变采样点worker次数20/100/560/960，总draw计数842→23710；ISO同样0→1→0→1，采样点20/240/700/1300，draw计数718→21856。已证实传感器变化与图形活动持续，不能由总draw计数证明页面完整重绘。
+
+候选将同一对象的app11/12/13均归为EXTERNAL_SETTING；这三页在LCD target2绘制消息中更新layout_orientation（横屏归3），复用已有painted_menu_orientation变更清理路径及触控映射。未调用新UI事件，不新增任务，诊断关闭。输出artifacts/raw-video-parameters-rotate-20261205/Z62APP.BIN，SHA-256 e1d1e6e5e16c54866358ed0fbcf189962736fabb4241c62d083f129ef8dcc5af。实际构建与diff检查通过；三页旋转、打开后方向变化、完整重绘/残影及触控仍待真机验收。
+
+参数页整页FIT_PAGE方案被用户确认方向正确但尺寸/排版不符合目标：横屏页缩小放在下方、档位/返回位于中部。新增relocate_parameter，仅app11–13且root=0xc1821e7c采用；顶部返回按钮按日志原矩形x>=637,y<=60平移到竖屏顶部，底部350–420区间按已观测的左右增减按钮分区平移至竖屏调节行，中心数值区x减120；上述控件保持NORMAL尺寸。其余信息复用relocate_live；文本取消参数页的child_hint缩放和EXTERNAL_SHIFT裁切下界，触控使用同组位移并正向核对。未知控件仍有布局/重叠风险，不能宣称完整适配。候选artifacts/raw-video-parameter-reflow-20261205/Z62APP.BIN，SHA-256 7b0effc820612d207d9930f283242592e3dfac050a3a5620cb231e629469701d，实际构建/diff检查通过，真机布局与触控待测。未重新启用完整live_update或后台UI事件调用。
+
+
+参数页重排版真机反馈测光按钮错位、剩余张数数字与框错位。静态检查发现render_text第一处child_hint判定排除了parameter_page_active，但随后以setting_page(text_page) && y>STOCK_GRID_END再次置位，导致底栏文字仍走WIDTH_SCALE/EXTERNAL_SHIFT，而位图与外框走relocate_parameter/relocate_live平移；上一条“文本取消参数页child_hint缩放”只完成了一处，记录在此更正。光圈v3日志的张数候选区域为左右括号位图(594,438,10,36)/(666,438,10,36)与文字框(604,440,62,32)，均在底栏；原生测光按钮的具体图元语义尚未独立确认，不能宣称本次已真机修复该按钮。
+
+本次以同一个child_hint_page条件约束两处判定，让参数页底栏文字及文字内嵌符号走已有NORMAL平移，普通设定页保留原逻辑。没有更改按钮位图位置和触控映射，因为本次纠正的是文字错误地进入缩放路径。构建命令（z62_extensions下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-video-parameter-controls-20261205/Z62APP.BIN。产物30636字节，SHA-256 7f028c3f1a5f331175c95a8fda837a28c3d48507e9e8c9ee8e38900fcf4e8f38；实际构建成功（链接器仍报告RWX LOAD segment警告）。真机待验证：三类调节页测光符号位置、张数与括号相对位置、横竖屏切换及触控；本地构建不能替代视觉验收。
+
+
+参数页controls版后用户反馈测光图标偏右上、电池图标覆盖参数条右下。现有日志左下两个位图为(2,438,40,36)与(2,396,60,32)，原relocate_live分别映射为(110,598)与(382,587)，后者与参数增减行y=569..615重叠。图元语义按用户反馈推断为测光/电池，尚未独立识别资产。候选只在parameter页对这两个源区域分别使用(+8,+186)、(+68,+228)，使位图到(10,624,40,36)、(70,624,60,32)，保持尺寸并与底部参数文字y>=670分开；未改变LIVE页布局。初步考虑放最底行左端，但该处有参数文字，因此未采用。触控增加对应逆平移，LIVE回退结果必须再通过relocate_parameter正向校验，避免原位置继续命中已移动图标。
+
+构建命令（z62_extensions下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-video-parameter-status-row-20261205/Z62APP.BIN。30892字节，SHA-256 6967eed510585a4212361abd3d702265ca5eb90023bffe804b643256e8bd4fab；构建成功，仍有RWX LOAD segment链接警告。待真机确认两个位图身份、状态行位置、触控与方向切换；仅几何分析与构建不能证明视觉问题解决。
+
+
+视频页反馈风噪模式图标和音量条仍保留横屏位置/方向。静态确认movie_meter_layout仅由完整live_update调用；当前使用portrait_live_probe，故68行原厂音量控件矩形没有旋转。最小invalidate路径现于原厂LIVE_UPDATE_STOCK调用前读取方向并调用既有movie_meter_layout，非竖屏归0；该函数保留LIVE/视频/output/原厂对象结构检查，退出适用状态恢复保存矩形。没有恢复完整gui_update包装或增加UI事件/后台任务。这是调用缺失的静态证据，尚未证明与RAW组合后的稳定性。风噪图标尚未识别；已有x<=74,y270..306的麦克风映射不能证明覆盖它，未扩大范围盲改。需真机画面定位残留图标，必要时补视频页图元采样。
+
+构建：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-video-audio-meter-layout-20261205/Z62APP.BIN（z62_extensions目录）。31788字节，SHA-256 769ca37b5eac29be21d671c632973d4898f8ff8c2e22c6b5297f85afc5bd3947，实际构建成功，仍有RWX LOAD segment警告。音量条转动、返回横屏、照片/视频切换、ZRV录制均待真机验证；风噪图标修正尚未完成。
+
+
+音量条候选769ca37b真机反馈不能开机，此方案失败。已撤销portrait_live_probe在原厂LIVE_UPDATE_STOCK前调用movie_meter_layout的新增代码；不能再把这项直接写原厂控件矩形的操作视为可安全接入最小更新路径。具体是初始化阶段、控件并发访问、矩形写入还是调用时序导致故障，尚未定位，不能仅凭该失败断言根因。风噪与音量条旋转仍未解决。
+
+恢复构建命令（z62_extensions下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-video-audio-rollback-20261205/Z62APP.BIN。实际构建成功，cmp与artifacts/raw-video-parameter-status-row-20261205/Z62APP.BIN逐字节一致，30892字节，SHA-256 6967eed510585a4212361abd3d702265ca5eb90023bffe804b643256e8bd4fab。保留此前参数页修改，恢复版本真机启动待用户确认。失败产物保留作研究记录，不应继续上机使用。
+
+
+用户确认恢复版拍照旋转正常，剩视频风噪图标及音量指示。新增--portrait-video-ui-diag（隐含popup诊断及同样的RAW/minimal invalidate要求）。基于恢复版，只在视频LIVE页首次触摸后采样LCD target2；仍使用现有RAW worker非录像导出，不新增任务、不恢复movie_meter_layout调用。日志Z62UI.BIN版本4、最多128条、每条32 words，前24词沿用v3；位图额外word24..30为payload word8/9/10/14/16/17/18，记录颜色、坐标和角度相关参数，word31=SHOOTING_MODE。相同记录忽略payload地址后去重；时间线偏移由header word6提供。仅覆盖经过portrait_draw的消息，若原厂直绘音量条缺失，不能据此判断它不存在。
+
+构建命令（z62_extensions）：python3 tools/build.py --portrait-live-invalidate-probe-hook --portrait-video-ui-diag --raw12-video --no-loaded-indicator --output artifacts/raw-video-audio-ui-diag-20261205/Z62APP.BIN。32180字节，SHA-256 49629910149e5c6818a5ed091a782dc42932ef975731c2b0467921996437bea0。py_compile及实际构建成功，链接器仍有RWX LOAD segment警告；采样导出、启动稳定性尚待真机。操作：视频待机且显示风噪/音量指示，横屏轻触画面触发，然后转竖屏，保持待机至少30秒后关机取卡上的Z62UI.BIN；2000次worker调用不是严格墙钟时间。固定日志会覆盖旧文件，测试前备份。此版为诊断，不是图标修复交付。
+
+
+视频UI诊断回传f_7513ef0a-0581-4ff1-986f-401a2bf1c35b-Z62UI.BIN为18816字节，v4，84条32-word记录、100条时间线，offset=4104 words。4条orientation0、80条orientation1，均app0。直接捕获(74,270,36,36)黑白图标两层，asset=0xc99b4600/0xc99b6400，原角度360；紧邻麦克风模式(2,270,68,36)。现有relocate_live的x+w<=74确实排除了前者，它也不命中其它分支，故保持原厂位置/角度。结合用户描述推断为风噪图标，仍待真机确认。将该行右界改为110，沿用(+8,+60)与现有位图旋转，逻辑目的位置(82,330,36,36)，触控已有(-8,-60)逆映射无需新分支。音量条只有x2,y354/372的16x18标记被捕获，没有电平段；这不证明电平未绘制，可能走直绘路径。仍未恢复movie_meter_layout，音量条问题未完成。
+
+构建（z62_extensions下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-video-wind-icon-20261205/Z62APP.BIN。30892字节，SHA-256 d405dd674e028a0c5e46254ebc17ac8e049553dcfa7ac16783ec182c0ffb859f。诊断关闭，实际构建及git diff --check通过，RWX链接警告仍在；风噪图标位置/方向及启动待真机验证。
+
+
+用户确认风噪图标位置正确，新增反馈为按住ISO/曝光补偿实体按钮时高亮数字仍横屏。此前v4只采current_page==LIVE，不能观察snapshot状态变化或应用切换后被排除的绘制；不能从既有84条日志推断高亮路径根因。视频诊断改为v5，视频模式下不过滤current_page/app，仍限制LCD target2和原有命令集合，首次LIVE触摸触发不变。容量增至256条32-word去重记录，时间线偏移header[6]=8200；v3弹出页诊断保持128条。用于分别采集按住ISO及曝光补偿的绘制/状态，不变更页面分类与旋转算法。
+
+构建（z62_extensions）：python3 tools/build.py --portrait-live-invalidate-probe-hook --portrait-video-ui-diag --raw12-video --no-loaded-indicator --output artifacts/raw-video-held-button-diag-20261205/Z62APP.BIN。32180字节，SHA-256 d26b548ccd046aa9bba5a8e72f220163918259f83e4485279235e5575444750b，实际构建/diff检查通过，RWX警告仍在。每轮视频竖屏待机，触摸取景触发后立即按住目标按钮数秒并轻转拨轮，保持待机30秒；关机取日志，重启采另一按钮。首次日志须改名备份。此版仅诊断；高亮和音量条仍未修复，启动/采样待真机验证。
+
+
+按键v5回传ev.BIN/iso.BIN均35200字节，分别79/88条记录、100条时间线。EV有32条snapshot=2/page=OTHER，ISO有39条snapshot=5/page=OTHER；均app0/root=0xc1821b50、orientation1，snapshot+0x19e/+0x1a6均0，菜单state4/request0。松开后snapshot恢复0/page=LIVE。EV高亮文字框(436,434,76,40)，ISO(440,434,38,20)/(478,434,109,40)，高亮颜色0xfcd723ff。直接证据表明非零snapshot被current_page整体排除，非坐标或颜色过滤问题。
+
+候选仅允许视频模式app0/LIVE_APP且snapshot=2或5、两个附加标志均0继续归LIVE，保留原先菜单/回放优先排除；其它非零snapshot仍OTHER。复用LIVE文字/位图/触控规则，不新增hooks，不写原厂控件。照片模式同类高亮未采样，不在本次放行范围。构建（z62_extensions下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-video-held-button-rotate-20261205/Z62APP.BIN。30956字节，SHA-256 2233d4839efc781019aa1742f7230a7d7a077812ee84d998043c57bae38dbb0c。实际构建与diff检查通过（仍有RWX链接警告）；诊断关闭。真机需检查两按钮按住/拨轮/松开、按住时转向及ZRV录制；音量条仍未修复。
+
+
+用户确认held-button-rotate版视频ISO/EV高亮正常，但照片模式仍横屏。去除snapshot=2/5放行条件中的SHOOTING_MODE==1限制，保留app0/LIVE_APP、两个附加snapshot标志为0、菜单/回放优先排除。照片模式复用相同状态的假设尚未由照片日志独立证实，需真机验收，不能将视频验证等同照片验证。无新增hook、事件或控件写入。构建（z62_extensions下）：python3 tools/build.py --portrait-live-invalidate-probe-hook --raw12-video --no-loaded-indicator --output artifacts/raw-photo-held-button-rotate-20261205/Z62APP.BIN。30892字节，SHA-256 e4c44133aea01d791bdc1de0063dbe85b66d091466e40c116a1c9cf050bc8ad0。实际构建和git diff --check通过，仍有RWX链接警告；照片ISO/EV按住、拨轮、松开、横竖切换待测，音量条仍未修复。
+
+
+用户确认照片ISO/EV修正版正常，要求合并稳定功能编译release供测试。使用python3 z62_extensions/tools/build.py --portrait-live-invalidate-probe-hook --movie --video-rotation --raw12-video --output release/Z62APP.BIN --force，在release目录更新模块与manifest。包含竖屏、普通录像时长扩展、MOV/MP4方向元数据、RAW视频及默认加载提示/配置服务。仍用已验证的最小invalidate路径，完整live_update=false、portrait_menu=false、所有UI日志导出=false；未恢复音量控件写入。33772字节，SHA-256 9d7fa11fb788fa70623208d6eac1b4f1d13e5083d5eca63e73d98055c0add395。实际组合构建通过（RWX警告仍在）；最新两功能组合的照片/视频高亮和风噪位置已有用户确认，但加入movie/video-rotation及默认加载提示后的完整组合仍待真机启动、菜单、普通录像/方向元数据和ZRV录制测试。音量条旋转未完成，10bit性能限制仍在。本次仅本地release候选，不代表发布标签或远端Release。

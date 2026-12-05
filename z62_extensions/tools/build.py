@@ -79,7 +79,15 @@ def main():
                         help='disable the persistent hacked by imjiong setup-menu row')
     parser.add_argument('--force', action='store_true',
                         help='replace the previous module and configuration manifest')
+    parser.add_argument('--portrait-popup-diag', action='store_true',
+                        help='capture one bounded touch-triggered UI trace to Z62UI.BIN (diagnostic)')
+    parser.add_argument('--portrait-video-ui-diag', action='store_true',
+                        help='capture video UI geometry and image angles to Z62UI.BIN (diagnostic)')
     args = parser.parse_args()
+    if args.portrait_video_ui_diag:
+        args.portrait_popup_diag = True
+    if args.portrait_popup_diag and not (args.raw12_video and args.portrait_live_invalidate_probe_hook):
+        parser.error('--portrait-popup-diag requires RAW video and the live invalidation probe')
 
     if not (args.portrait or args.evf or args.movie or args.video_rotation or args.nef_dump or args.write_bench or args.focus_probe or args.raw12_video or args.raw_menu_test or args.menu_page_diag or args.menu_snapshot_diag or args.menu_sdk_test or not args.no_module_config):
         parser.error('select at least one feature')
@@ -118,7 +126,7 @@ def main():
     portrait_nav_hook = args.portrait_nav_hook or args.portrait_touch_hook or args.portrait_live_hook or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
     portrait_touch_hook = args.portrait_touch_hook or args.portrait_live_hook or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
     portrait_live_hook = args.portrait_touch_hook or args.portrait_live_hook
-    portrait_touch_slot_hook = args.portrait_touch_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
+    portrait_touch_slot_hook = args.portrait_touch_hook or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
     configuration = dict(portrait=portrait,
                          portrait_hooks=portrait and not args.portrait_no_hooks,
                          portrait_draw_hook=portrait and portrait_draw_hook,
@@ -193,6 +201,10 @@ def main():
     if args.focus_probe:
         defines.append('Z62_FOCUS_PROBE=1')
 
+    configuration['portrait_video_ui_diag'] = args.portrait_video_ui_diag
+    defines.append(f'Z62_PORTRAIT_VIDEO_UI_DIAG={int(args.portrait_video_ui_diag)}')
+    configuration['portrait_popup_diag'] = args.portrait_popup_diag
+    defines.append(f'Z62_PORTRAIT_POPUP_DIAG={int(args.portrait_popup_diag)}')
     manifest = args.output.with_suffix(args.output.suffix + '.json')
     if not args.force and (args.output.exists() or manifest.exists()):
         parser.error('output or manifest already exists; use --force to replace them')

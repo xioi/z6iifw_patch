@@ -372,6 +372,9 @@ static void raw12_hook_worker(void *ignored)
 #endif
         }
 #endif
+#if Z62_PORTRAIT_POPUP_DIAG
+        if(!rv_open && RH_BYTE(RH_MOVIE_ACTIVE)!=1u) portrait_popup_export_step();
+#endif
         z62_u32 delay=10;
 #if Z62_RAW12_VIDEO
         if(rv_open && (raw12_single_fps_numerator>=50u || raw12_single_fps_numerator==60000u)) delay=1;

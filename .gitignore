@@ -9,6 +9,7 @@
 /nlog_test/
 
 # Build products
+/zrv_converter/target/
 artifacts/
 release/
 .venv/

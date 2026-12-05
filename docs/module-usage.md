@@ -50,11 +50,22 @@ ZRV v13 是相机写出的连续 RAW 容器，不是 DNG，也不是可直接播
 
 `tools/zrv_to_dng.py` 将 ZRV v13 逐帧拆解、解码并写为未压缩 DNG 序列。每个 DNG 保存一幅 Bayer RAW 图像；工具不会把序列重新编码成 MOV，也不会对 RAW 做降噪、去马赛克、色彩渲染或自动白平衡校正。应在支持 RAW/DNG 的软件中继续处理这些文件。
 
-在仓库根目录运行：
+在仓库根目录运行 Python 参考实现：
 
 ```sh
 python3 tools/zrv_to_dng.py /path/to/Z62V000.ZRV --output /path/to/frames.dng
 ```
+
+Rust 版本位于 `zrv_converter/`，提供共享库、CLI 和 egui 图形界面。CLI 转码器复用同一 Rust 库：
+
+```sh
+cd zrv_converter
+cargo run --release --bin zrv-converter -- \
+  /path/to/Z62V000.ZRV --output /path/to/frames.dng
+cargo run --release --features gui --bin zrv-converter-gui
+```
+
+`zrv-converter-gui` 提供输入 ZRV、DNG 文件名前缀、色彩配置、帧数限制和覆盖选项，并在后台转换时显示进度。Python 版本继续作为兼容性参考和研究验证工具；Rust CLI 与 GUI 不依赖 Python。
 
 输出将采用 `frames-0001.dng`、`frames-0002.dng` 这样的序号文件名。输出路径指定的是文件名前缀；建议先创建独立输出目录，确保磁盘空间足够，并避免与已有帧文件重名。加 `--limit N` 可只转换前 N 个有效帧，适合先做小样本检查；加 `--force` 才会覆盖已存在的同名 DNG。
 

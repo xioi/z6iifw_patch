@@ -203,7 +203,11 @@ static enum page current_page(void)
         u32 root=external_root(app);
         if (root && WORD(APP_ROOTS+app*4)==root) return EXTERNAL_SETTING;
     }
-    if (BYTE(DISPLAY_SNAPSHOT)!=0) return OTHER;
+    u32 snapshot=BYTE(DISPLAY_SNAPSHOT);
+    if (snapshot!=0 && !(app==0 && WORD(APP_ROOTS)==LIVE_APP &&
+        (snapshot==2 || snapshot==5) &&
+        !BYTE(DISPLAY_SNAPSHOT+0x19e) && !BYTE(DISPLAY_SNAPSHOT+0x1a6))) return OTHER;
+    if (app>=11 && app<=13 && WORD(APP_ROOTS+app*4)==0xc1821e7cu) return EXTERNAL_SETTING;
     if (app==0 && WORD(APP_ROOTS)==LIVE_APP && !BYTE(DISPLAY_SNAPSHOT+0x1a6)) return LIVE;
     if ((app!=3 && app!=4) || WORD(APP_ROOTS+app*4)!=I_MENU_APP) return OTHER;
     u32 state=BYTE(I_MENU_STATE), variant=BYTE(I_MENU_STATE+1);
@@ -261,7 +265,8 @@ static void clear_menu_artifacts(enum page page,u32 orientation)
 {
     if (!is_portrait(orientation)) return;
     int top=page==SETTING ? SETTING_SHIFT :
-            page==EXTERNAL_SETTING ? EXTERNAL_SHIFT : TITLE_TOP;
+            page==EXTERNAL_SETTING ? EXTERNAL_SHIFT :
+            page==DIAL ? DIAL_STOCK_TOP : 208;
     clear_band((struct box){0,top,LCD_H,LCD_W-top},orientation);
     if (footer_orientation) clear_band(footer_area,footer_orientation);
     if (dial_orientation) clear_band(dial_area,dial_orientation);
@@ -479,8 +484,8 @@ static enum placement relocate_live(struct box *box)
     if (box->w>240 || box->h>155) return 0;
     int meter_top=movie_meter_top(*box);
     if (meter_top) { box->x+=8; box->y+=374-meter_top; }
-    else if (x>=0 && x+box->w<=74 && y>=270 && y+box->h<=306) {
-        /* Native microphone indicators, including WIDE. */
+    else if (x>=0 && x+box->w<=110 && y>=270 && y+box->h<=306) {
+        /* Microphone mode and the adjacent 36-pixel indicator share one row. */
         box->x+=8; box->y+=60;
     } else if (x<95 && y>=90 && y<232) { box->x+=3; box->y+=365; }
     else if (x>=655 && y>=120 && y<=185) { box->x-=243; box->y+=366; }
@@ -559,6 +564,40 @@ static u32 movie_meter_label(struct box physical,struct box *logical,u32 orienta
     return 0;
 }
 
+static u32 parameter_page_active(void)
+{
+    u32 app=BYTE(APP_CURRENT);
+    return app>=11 && app<=13 && WORD(APP_ROOTS+app*4)==0xc1821e7cu;
+}
+
+static enum placement relocate_parameter(struct box *box)
+{
+    if (box->x>=0 && box->x+box->w<=80 && box->y>=392 && box->y+box->h<=430) {
+        box->x+=68; box->y+=228;
+        return NORMAL;
+    }
+    if (box->x>=0 && box->x+box->w<=50 && box->y>=430 && box->y+box->h<=LCD_H) {
+        box->x+=8; box->y+=186;
+        return NORMAL;
+    }
+    if (box->y>=0 && box->y+box->h<=60 && box->x>=637) {
+        box->x-=243; box->y+=8;
+        return NORMAL;
+    }
+    if (box->y>=350 && box->y+box->h<=420) {
+        int x=box->x, right=x+box->w;
+        if (x>=94 && right<=172) box->x-=78;
+        else if (x>=204 && right<=266) box->x-=94;
+        else if (x>=454 && right<=516) box->x-=146;
+        else if (x>=548 && right<=626) box->x-=162;
+        else if (x>=203 && right<=517) box->x-=120;
+        else return UNMAPPED;
+        box->y+=210;
+        return NORMAL;
+    }
+    return relocate_live(box);
+}
+
 static enum placement relocate_box(struct box *box,enum page page,u32 image)
 {
     if (page==LIVE) return relocate_live(box);
@@ -570,6 +609,7 @@ static enum placement relocate_box(struct box *box,enum page page,u32 image)
         return box->w>0 ? FIT_WIDTH : UNMAPPED;
     }
     if (page==EXTERNAL_SETTING) {
+        if (parameter_page_active()) return relocate_parameter(box);
         if (!onscreen(*box,LCD_W,LCD_H)) return 0;
         scale_box(box,WIDTH_SCALE,WIDTH_SCALE,0,EXTERNAL_SHIFT);
         return FIT_PAGE;
@@ -753,7 +793,9 @@ static u32 render_text(u32 *context,void *options,const int *origin,void *metric
     if (metrics || bounds || !origin) return render(context,options,origin,metrics,bounds);
     const volatile unsigned short *desc=(const volatile unsigned short *)text_descriptor;
     u32 hint=grid_page(text_page) && hint_text(desc);
-    u32 child_hint=setting_page(text_page) && hint_text(desc);
+    u32 child_hint_page=setting_page(text_page) &&
+        !(text_page==EXTERNAL_SETTING && parameter_page_active());
+    u32 child_hint=child_hint_page && hint_text(desc);
     if (!matrix[0] || !matrix[4] || matrix[0]>2*UNIT_SCALE ||
         matrix[4]>2*UNIT_SCALE || matrix[1] || matrix[3])
         return hint || child_hint ? 0 : render(context,options,origin,metrics,bounds);
@@ -766,7 +808,7 @@ static u32 render_text(u32 *context,void *options,const int *origin,void *metric
     width=fixed_product(width,(int)matrix[0]);
     height=fixed_product(height,(int)matrix[4]);
     hint=hint || (grid_page(text_page) && y>STOCK_GRID_END);
-    child_hint=child_hint || (setting_page(text_page) && y>STOCK_GRID_END);
+    child_hint=child_hint || (child_hint_page && y>STOCK_GRID_END);
     if (x<0 || x>=LCD_W || y<0 || y>LCD_H || (!child_hint &&
         (width<=0 || width>LCD_W || height<=0 || height>LCD_H)))
         return hint || child_hint ? 0 : render(context,options,origin,metrics,bounds);
@@ -863,7 +905,7 @@ static u32 render_text(u32 *context,void *options,const int *origin,void *metric
                 local_provider[3]=(u32)draw_menu_symbol;
                 text_symbol_sx=sx;
                 text_symbol_sy=sy;
-                text_symbol_top=text_page==LIVE ? 0 : hint ? FOOTER_Y : dial ? DIAL_TOP : child_shift;
+                text_symbol_top=(text_page==LIVE || (text_page==EXTERNAL_SETTING && parameter_page_active())) ? 0 : hint ? FOOTER_Y : dial ? DIAL_TOP : child_shift;
                 text_symbol_bottom=dial ? GRID_TOP : LCD_W;
                 provider_slot=state+0xb8;
                 WORD(provider_slot)=(u32)local_provider;
@@ -929,8 +971,108 @@ static u32 consume_draw(volatile u32 *message)
     return 1;
 }
 
+#if Z62_PORTRAIT_POPUP_DIAG
+static u32 popup_state, popup_count, popup_wait, popup_timeline_count;
+static u32 popup_draw_count;
+enum { POPUP_RECORDS=Z62_PORTRAIT_VIDEO_UI_DIAG ? 256 : 128,
+       POPUP_WORDS=Z62_PORTRAIT_VIDEO_UI_DIAG ? 32 : 24 };
+static _Alignas(64) u32 popup_log[8+POPUP_RECORDS*POPUP_WORDS+128*6];
+
+static void portrait_popup_sample(volatile u32 *message,u32 outputs,u32 orientation)
+{
+    __atomic_add_fetch(&popup_draw_count,1,__ATOMIC_RELAXED);
+    u32 command=message[4]-DRAW_FAMILY;
+    if ((Z62_PORTRAIT_VIDEO_UI_DIAG ?
+         WORD(SHOOTING_MODE)!=1 : BYTE(APP_CURRENT)==0) ||
+        BYTE(DRAW_TARGET)!=2 || outputs!=1 ||
+        (command!=0x13 && command!=0x16 && command!=0x19 && command!=0x1a &&
+         command!=0x1c && command!=0x34 && command!=0x37 && command!=0x38)) return;
+    u32 expected=1;
+    if (!__atomic_compare_exchange_n(&popup_state,&expected,2,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return;
+    if (popup_count<POPUP_RECORDS) {
+        u32 *row=popup_log+8+POPUP_WORDS*popup_count++;
+        for (u32 i=0;i<POPUP_WORDS;++i) row[i]=0;
+        u32 app=BYTE(APP_CURRENT);
+        row[0]=app; row[1]=app<16 ? WORD(APP_ROOTS+4*app) : 0;
+        row[2]=current_page(); row[3]=BYTE(DISPLAY_SNAPSHOT);
+        row[4]=BYTE(DISPLAY_SNAPSHOT+0x19e); row[5]=BYTE(DISPLAY_SNAPSHOT+0x1a6);
+        row[6]=BYTE(MENU_TASK_STATE); row[7]=WORD(MENU_REQUEST);
+        row[8]=BYTE(I_MENU_STATE); row[9]=BYTE(I_MENU_STATE+1);
+        row[10]=BYTE(DRAW_TARGET); row[11]=outputs; row[12]=orientation;
+        row[13]=message[4]; row[14]=message[3]; row[15]=message[5];
+        if (command==0x34 || command==0x37 || command==0x38) {
+            if (ram_words(message[5],1)) {
+                u32 descriptor=WORD(message[5]);
+                if (ram_words(descriptor,0xb0/4)) {
+                    static const u32 offsets[]={8,0x28,0x2c,0x5c,0x60,0x64,0x94,0xac};
+                    for (u32 i=0;i<8;++i) row[16+i]=WORD(descriptor+offsets[i]);
+                }
+            }
+        } else if (ram_words(message[5],8))
+            for (u32 i=0;i<8;++i) row[16+i]=WORD(message[5]+4*i);
+#if Z62_PORTRAIT_VIDEO_UI_DIAG
+        if ((command==0x19 || command==0x1a || command==0x1c) && ram_words(message[5],19)) {
+            static const u32 offsets[]={8,9,10,14,16,17,18};
+            for (u32 i=0;i<7;++i) row[24+i]=WORD(message[5]+4*offsets[i]);
+        }
+        row[31]=WORD(SHOOTING_MODE);
+        for (u32 previous=0;previous+1<popup_count;++previous) {
+            const u32 *other=popup_log+8+previous*POPUP_WORDS;
+            u32 same=1;
+            for (u32 i=0;i<POPUP_WORDS;++i) {
+                if (i==15) continue;
+                if (other[i]!=row[i]) { same=0; break; }
+            }
+            if (same) { --popup_count; break; }
+        }
+#endif
+    }
+    __atomic_store_n(&popup_state,1,__ATOMIC_RELEASE);
+}
+
+static void portrait_popup_export_step(void)
+{
+    u32 state=__atomic_load_n(&popup_state,__ATOMIC_ACQUIRE);
+    if (state==1 || state==2) {
+        ++popup_wait;
+        if (popup_wait%20==0 && popup_timeline_count<128) {
+            u32 *row=popup_log+8+POPUP_RECORDS*POPUP_WORDS+6*popup_timeline_count++;
+            u32 app=BYTE(APP_CURRENT);
+            row[0]=popup_wait; row[1]=app;
+            row[2]=app<16 ? WORD(APP_ROOTS+4*app) : 0;
+            row[3]=orientation_read(); row[4]=WORD(DISPLAY_OUTPUTS)&7u;
+            row[5]=__atomic_load_n(&popup_draw_count,__ATOMIC_RELAXED);
+        }
+    }
+    if (state==1 && popup_wait>=2000) {
+        u32 expected=1;
+        __atomic_compare_exchange_n(&popup_state,&expected,3,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+        state=__atomic_load_n(&popup_state,__ATOMIC_ACQUIRE);
+    }
+    if (state!=3) return;
+    popup_log[0]=0x31495055u; popup_log[1]=Z62_PORTRAIT_VIDEO_UI_DIAG ? 5 : 3;
+    popup_log[2]=popup_count; popup_log[3]=POPUP_WORDS;
+    popup_log[4]=popup_timeline_count; popup_log[5]=6; popup_log[6]=8+POPUP_RECORDS*POPUP_WORDS;
+    static const char *paths[]={"B:\\Z62UI.BIN","A:\\Z62UI.BIN"};
+    for (u32 volume=0;volume<2;++volume) {
+        int file=CALL(0x105c1897,int,const char *,u32)(paths[volume],0);
+        if (file<0) continue;
+        u32 bytes=(8+POPUP_RECORDS*POPUP_WORDS+popup_timeline_count*6)*4,actual=0;
+        struct { u32 kind; void *buffer; u32 capacity; } request={1,popup_log,bytes};
+        CALL(0x1034bdad,void,void *,u32)(popup_log,bytes);
+        CALL(0x105c17e5,u32,int,void *,u32,u32 *)(file,&request,bytes,&actual);
+        CALL(0x105c1749,u32,int)(file);
+        break;
+    }
+    __atomic_store_n(&popup_state,4,__ATOMIC_RELEASE);
+}
+#endif
+
 static u32 portrait_draw(volatile u32 *message,u32 outputs,u32 orientation)
 {
+#if Z62_PORTRAIT_POPUP_DIAG
+    portrait_popup_sample(message,outputs,orientation);
+#endif
     u32 command=message[4]-DRAW_FAMILY, target=BYTE(DRAW_TARGET), words;
 #ifdef Z62_BATTERY_PERCENT
     /* The battery font also needs scaling in landscape and with automatic
@@ -969,7 +1111,10 @@ static u32 portrait_draw(volatile u32 *message,u32 outputs,u32 orientation)
         if (rect[0]==0 && rect[1]==0 && rect[2]==LCD_W && rect[3]==LCD_H) footer_dirty=1;
     }
     if (page==OTHER || page==NATIVE_SCREEN || target!=2) return 0;
-    if (page==SETTING && !layout) {
+    u32 parameter_app=BYTE(APP_CURRENT);
+    u32 parameter_page=page==EXTERNAL_SETTING && parameter_app>=11 && parameter_app<=13 &&
+        WORD(APP_ROOTS+parameter_app*4)==0xc1821e7cu;
+    if (((grid || setting_page(page)) && !layout) || parameter_page) {
         layout=is_portrait(orientation) ? orientation : 3;
         __atomic_store_n(&layout_orientation,layout,__ATOMIC_RELEASE);
     }
@@ -1268,6 +1413,21 @@ static void menu_touch_point(short *point,enum page page,u32 orientation)
     if (u>=0 && u<LCD_H && v>=0 && v<LCD_W) {
         if (page==LIVE) {
             live_touch_point(u,v,&stock_x,&stock_y);
+        } else if (page==EXTERNAL_SETTING && parameter_page_active()) {
+            static const short offsets[][2]={{-8,-186},{-68,-228},{243,-8},{78,-210},{94,-210},{146,-210},{162,-210},{120,-210}};
+            for (u32 i=0;i<sizeof(offsets)/sizeof(offsets[0]);++i) {
+                int x=u+offsets[i][0], y=v+offsets[i][1];
+                struct box box={x,y,1,1};
+                if (onscreen(box,LCD_W,LCD_H) && relocate_parameter(&box) && box.x==u && box.y==v) {
+                    stock_x=x; stock_y=y;
+                    break;
+                }
+            }
+            if (stock_x<0 && live_touch_point(u,v,&stock_x,&stock_y)) {
+                struct box box={stock_x,stock_y,1,1};
+                if (!relocate_parameter(&box) || box.x!=u || box.y!=v)
+                    stock_x=stock_y=-1;
+            }
         } else if (grid_page(page)) {
             if (v>=GRID_TOP && v<GRID_TOP+3*CELL_H) {
                 int row=(v-GRID_TOP)/CELL_H, col=u/CELL_W;
@@ -1306,7 +1466,14 @@ static void portrait_touch(const u32 *event)
 {
     void (*stock)(const u32 *)=CALL(TOUCH_STOCK,void,const u32 *);
     enum page page=current_page();
-    u32 orientation=page==LIVE ? live_orientation : menu_orientation();
+#if Z62_PORTRAIT_POPUP_DIAG
+    if (event && page==LIVE && ((const unsigned char *)event)[9] &&
+        (!Z62_PORTRAIT_VIDEO_UI_DIAG || WORD(SHOOTING_MODE)==1)) {
+        u32 expected=0;
+        __atomic_compare_exchange_n(&popup_state,&expected,1,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+    }
+#endif
+    u32 orientation=page==LIVE ? (rotation_enabled() ? orientation_read() : 0) : menu_orientation();
     if (!event || !is_portrait(orientation) || (WORD(DISPLAY_OUTPUTS)&7u)!=1) {
         stock(event);
         return;
