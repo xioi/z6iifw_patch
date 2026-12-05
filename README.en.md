@@ -2,6 +2,8 @@
 
 # Z6II Firmware Patch
 
+![enbyware](https://pride-badges.pony.workers.dev/static/v1?label=enbyware&labelColor=%23555&stripeWidth=8&stripeColors=FCF434%2CFFFFFF%2C9C59D1%2C2C2C2C)
+
 A native SD module loader and extension module for the **Nikon Z 6II running C firmware 1.70**. This project is not affiliated with Nikon. It supports only this camera and firmware version.
 
 ## Purpose

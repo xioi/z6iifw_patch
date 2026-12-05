@@ -2,6 +2,8 @@
 
 # Z6II Firmware Patch
 
+![enbyware](https://pride-badges.pony.workers.dev/static/v1?label=enbyware&labelColor=%23555&stripeWidth=8&stripeColors=FCF434%2CFFFFFF%2C9C59D1%2C2C2C2C)
+
 适用于 **Nikon Z 6II、C 固件 1.70** 的原生 SD 模块加载器与扩展模块。项目与尼康官方无关，仅支持这一机型和版本，不要用于其他相机或固件。
 
 ## 项目目的
