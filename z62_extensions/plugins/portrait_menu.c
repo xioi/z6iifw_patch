@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#if Z62_PORTRAIT_NO_HOOKS || Z62_PORTRAIT_DRAW_HOOK || Z62_PORTRAIT_TOUCH_HOOK || Z62_PORTRAIT_PAGE_HOOK || Z62_PORTRAIT_MENU_REFRESH_HOOK
+#pragma clang diagnostic ignored "-Wunused-function"
+#endif
 #include "z62.h"
 #include "config.h"
 #define Z62_MENU_SLOT 255u /* Grid labels use slots 250 through 254. */
@@ -49,10 +52,15 @@ static void wide_hud_update(z62_u32 preset,z62_u32 output_before);
 #endif
 static z62_u32 portrait_draw(volatile z62_u32 *message,z62_u32 outputs,z62_u32 orientation);
 static z62_u32 portrait_ready(void);
+#if Z62_PORTRAIT_LIVE_PROBE_HOOK || Z62_PORTRAIT_LIVE_INVALIDATE_PROBE_HOOK
+static z62_u32 portrait_live_probe(z62_u32 a,z62_u32 b,z62_u32 c,z62_u32 d);
+#endif
 #ifndef Z62_PORTRAIT_NO_MENU
 static z62_u32 portrait_install_menu(void);
 #endif
+#if !Z62_PORTRAIT_NO_HOOKS
 static void portrait_install(void);
+#endif
 #ifdef Z62_PHOTO_ZEBRA
 static void zebra_graphics_observe(void);
 #endif
@@ -131,12 +139,17 @@ struct box { int x, y, w, h; };
 
 /* 0 means no backdrop yet; 3 is a menu opened in landscape. */
 static u32 layout_orientation, painted_menu_orientation;
+static enum page painted_menu_page;
 static u32 external_app;
 static u32 auto_rotate=1;
 #if Z62_PORTRAIT_TRACE
 static volatile u32 portrait_counts[10];
 #endif
 static u32 live_orientation, live_output;
+#if Z62_PORTRAIT_LIVE_PROBE_HOOK || Z62_PORTRAIT_LIVE_INVALIDATE_PROBE_HOOK
+static volatile u32 portrait_live_probe_calls, portrait_live_probe_orientation, portrait_live_probe_output;
+#endif
+static u32 menu_orientation_update(void);
 #ifdef Z62_BATTERY_PERCENT
 static volatile u32 battery_painting;
 #endif
@@ -240,6 +253,19 @@ static void clear_band(struct box box,u32 orientation)
     struct box dest=lcd_box(box,orientation);
     u32 args[7]={(u32)dest.x,(u32)(LCD_H-dest.y-dest.h),(u32)dest.w,(u32)dest.h,0,0,0};
     CALL(OSD_CLEAR,void,const u32 *)(args);
+}
+
+static u32 is_portrait(u32 orientation);
+
+static void clear_menu_artifacts(enum page page,u32 orientation)
+{
+    if (!is_portrait(orientation)) return;
+    int top=page==SETTING ? SETTING_SHIFT :
+            page==EXTERNAL_SETTING ? EXTERNAL_SHIFT : TITLE_TOP;
+    clear_band((struct box){0,top,LCD_H,LCD_W-top},orientation);
+    if (footer_orientation) clear_band(footer_area,footer_orientation);
+    if (dial_orientation) clear_band(dial_area,dial_orientation);
+    footer_orientation=footer_dirty=dial_orientation=0;
 }
 
 #ifdef Z62_BATTERY_PERCENT
@@ -928,7 +954,9 @@ static u32 portrait_draw(volatile u32 *message,u32 outputs,u32 orientation)
         dial_orientation=0;
     }
     if (page==OTHER || page==NATIVE_SCREEN || page==LIVE) {
+        if (painted_menu_orientation) clear_menu_artifacts(painted_menu_page,painted_menu_orientation);
         painted_menu_orientation=0;
+        painted_menu_page=OTHER;
         if (__atomic_load_n(&external_app,__ATOMIC_RELAXED))
             __atomic_store_n(&external_app,0,__ATOMIC_RELEASE);
         if (__atomic_load_n(&layout_orientation,__ATOMIC_RELAXED))
@@ -946,12 +974,12 @@ static u32 portrait_draw(volatile u32 *message,u32 outputs,u32 orientation)
         __atomic_store_n(&layout_orientation,layout,__ATOMIC_RELEASE);
     }
     if ((grid || setting_page(page)) && layout && painted_menu_orientation!=layout) {
-        if (is_portrait(painted_menu_orientation)) {
-            int top=page==SETTING ? SETTING_SHIFT : page==EXTERNAL_SETTING ? EXTERNAL_SHIFT : TITLE_TOP;
-            clear_band((struct box){0,top,LCD_H,LCD_W-top},painted_menu_orientation);
-        }
-        footer_orientation=footer_dirty=dial_orientation=0;
+        if (painted_menu_orientation)
+            clear_menu_artifacts(painted_menu_page,painted_menu_orientation);
         painted_menu_orientation=layout;
+        painted_menu_page=page;
+    } else if ((grid || setting_page(page)) && layout) {
+        painted_menu_page=page;
     }
     if (command==0x34 || command==0x37 || command==0x38) {
         if (grid && !layout) layout=orientation;
@@ -1149,6 +1177,27 @@ static void menu_switch(u32 kind,u32 event)
         __atomic_store_n(&external_app,child,__ATOMIC_RELEASE);
     }
     CALL(APP_SWITCH_STOCK,void,u32,u32)(kind,event);
+    if (kind==4 && (WORD(DISPLAY_OUTPUTS)&7u)==1) {
+        u32 changed=menu_orientation_update();
+        if (changed) {
+            if (painted_menu_orientation)
+                clear_menu_artifacts(painted_menu_page,painted_menu_orientation);
+            painted_menu_orientation=0;
+            painted_menu_page=OTHER;
+            enum page page=current_page();
+            if (page==GRID || page==DIAL)
+                CALL(I_MENU_EVENT,void,u32,u32)(2,0);
+            else if (page==SETTING)
+                CALL(I_MENU_EVENT,void,u32,u32)(2,0);
+            else if (page==EXTERNAL_SETTING) {
+                u32 app=BYTE(APP_CURRENT);
+                u32 root=external_root(app);
+                if (root==PICTURE_APP) CALL(PICTURE_EVENT,void,u32,u32)(2,0);
+                else if (root==COLOR_APP) CALL(COLOR_EVENT,void,u32,u32)(2,0);
+                else if (root==COLOR_DETAIL_APP) CALL(COLOR_DETAIL_EVENT,void,u32,u32)(2,0);
+            }
+        }
+    }
 }
 
 static u32 external_key(u32 app,u32 key)
@@ -1527,6 +1576,10 @@ static u32 menu_orientation_update(void)
         (!grid_page(page) && !setting_page(page))) return 0;
     u32 value=orientation_read(), requested=is_portrait(value) ? value : 3;
     if (requested==menu_orientation() || CALL(0x106387f5,u32,void)()) return 0;
+    if (painted_menu_orientation)
+        clear_menu_artifacts(painted_menu_page,painted_menu_orientation);
+    painted_menu_orientation=0;
+    painted_menu_page=OTHER;
     __atomic_store_n(&layout_orientation,requested,__ATOMIC_RELEASE);
     return 1;
 }
@@ -1554,6 +1607,23 @@ static u32 color_detail_update(u32 a,u32 b,u32 c,u32 d)
     if (menu_orientation_update()) CALL(COLOR_DETAIL_EVENT,void,u32,u32)(2,0);
     return CALL(COLOR_DETAIL_UPDATE_STOCK,u32,u32,u32,u32,u32)(a,b,c,d);
 }
+
+#if Z62_PORTRAIT_LIVE_PROBE_HOOK || Z62_PORTRAIT_LIVE_INVALIDATE_PROBE_HOOK
+static u32 portrait_live_probe(u32 a,u32 b,u32 c,u32 d)
+{
+    u32 result=CALL(LIVE_UPDATE_STOCK,u32,u32,u32,u32,u32)(a,b,c,d);
+    u32 output=WORD(DISPLAY_OUTPUTS)&7u, orientation=orientation_read();
+    u32 old_output=__atomic_exchange_n(&portrait_live_probe_output,output,__ATOMIC_ACQ_REL);
+    u32 old_orientation=__atomic_exchange_n(&portrait_live_probe_orientation,orientation,__ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&portrait_live_probe_calls,1,__ATOMIC_RELAXED);
+#if Z62_PORTRAIT_LIVE_INVALIDATE_PROBE_HOOK
+    if (output==1 && (output!=old_output || orientation!=old_orientation) &&
+        !CALL(0x106387f5,u32,void)())
+        CALL(0x10557a09,void,void)();
+#endif
+    return result;
+}
+#endif
 
 static u32 live_update(u32 a,u32 b,u32 c,u32 d)
 {
@@ -1975,21 +2045,40 @@ static u32 portrait_install_menu(void)
 
 #endif
 
+#if !Z62_PORTRAIT_NO_HOOKS
 static void portrait_install(void)
 {
+#if !Z62_PORTRAIT_DRAW_HOOK || Z62_PORTRAIT_NAV_HOOK
     for (u32 mode=0;mode<NAV_MODES;++mode) WORD(NAV_SLOT+8*mode)=(u32)portrait_nav;
+#endif
+#if Z62_PORTRAIT_LIVE_HOOK
     WORD(LIVE_UPDATE)=(u32)live_update;
+#elif Z62_PORTRAIT_LIVE_PROBE_HOOK || Z62_PORTRAIT_LIVE_INVALIDATE_PROBE_HOOK
+    WORD(LIVE_UPDATE)=(u32)portrait_live_probe;
+#endif
+#if Z62_PORTRAIT_TOUCH_SLOT_HOOK
     WORD(TOUCH_SLOT)=(u32)portrait_touch;
+#endif
+#if Z62_PORTRAIT_PAGE_HOOK
     WORD(PICTURE_APP+0x14)=(u32)picture_key;
     WORD(COLOR_APP+0x14)=(u32)color_key;
     WORD(COLOR_DETAIL_APP+0x14)=(u32)color_detail_key;
+#endif
+#if Z62_PORTRAIT_PAGE_HOOK
+    WORD(PICTURE_APP+0x14)=(u32)picture_key;
+    WORD(COLOR_APP+0x14)=(u32)color_key;
+    WORD(COLOR_DETAIL_APP+0x14)=(u32)color_detail_key;
+#endif
+#if Z62_PORTRAIT_MENU_REFRESH_HOOK
     WORD(I_MENU_UPDATE)=(u32)i_menu_update;
     WORD(PICTURE_UPDATE)=(u32)picture_update;
     WORD(COLOR_UPDATE)=(u32)color_update;
     WORD(COLOR_DETAIL_UPDATE)=(u32)color_detail_update;
     __asm__ volatile("dmb sy" ::: "memory");
     WORD(I_MENU_APP)=(u32)menu_switch;
+#endif
 }
+#endif
 
 #if Z62_PORTRAIT_TRACE
 static void portrait_log(u32 *log)

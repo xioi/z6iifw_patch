@@ -15,6 +15,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--portrait', action='store_true',
                         help='rotate the LCD shooting and supported menu UI')
+    parser.add_argument('--portrait-no-hooks', action='store_true',
+                        help='load the portrait code but do not install its graphics/navigation hooks (diagnostic)')
+    parser.add_argument('--portrait-draw-hook', action='store_true',
+                        help='install only the portrait draw hook; skip navigation, touch and menu hooks (diagnostic)')
+    parser.add_argument('--portrait-nav-hook', action='store_true',
+                        help='install draw and navigation hooks only (diagnostic)')
+    parser.add_argument('--portrait-touch-hook', action='store_true',
+                        help='install draw, navigation and touch hooks only (diagnostic)')
+    parser.add_argument('--portrait-live-hook', action='store_true',
+                        help='install draw, navigation and LIVE_UPDATE hooks only (diagnostic)')
+    parser.add_argument('--portrait-live-probe-hook', action='store_true',
+                        help='install draw, navigation and a pass-through LIVE_UPDATE probe without UI work (diagnostic)')
+    parser.add_argument('--portrait-live-invalidate-probe-hook', action='store_true',
+                        help='add one GUI invalidation on output/orientation changes to the pass-through LIVE_UPDATE probe (diagnostic)')
+    parser.add_argument('--portrait-touch-slot-hook', action='store_true',
+                        help='install draw, navigation and TOUCH_SLOT hooks only (diagnostic)')
+    parser.add_argument('--portrait-page-hook', action='store_true',
+                        help='install draw, navigation, TOUCH_SLOT and shooting-page key hooks only (diagnostic)')
+    parser.add_argument('--portrait-menu-refresh-hook', action='store_true',
+                        help='install draw, navigation, touch and menu orientation refresh hooks; excludes LIVE_UPDATE (diagnostic)')
     parser.add_argument('--evf', action='store_true',
                         help='enable the experimental EVF portrait path; implies --portrait')
     parser.add_argument('--movie', action='store_true',
@@ -84,8 +104,33 @@ def main():
     if (args.raw12_video_write_bench or args.raw12_video_queue_trace) and not args.raw12_video_source_trace:
         parser.error('RST diagnostics require --raw12-video-source-trace')
 
-    portrait = args.portrait or args.evf or args.focus_probe
-    configuration = dict(portrait=portrait, evf=args.evf, movie=args.movie,
+    portrait_hook_options = (args.portrait_no_hooks, args.portrait_draw_hook, args.portrait_nav_hook,
+                             args.portrait_touch_hook, args.portrait_live_hook, args.portrait_live_probe_hook, args.portrait_touch_slot_hook,
+                             args.portrait_page_hook, args.portrait_menu_refresh_hook,
+                             args.portrait_live_invalidate_probe_hook)
+    if any(portrait_hook_options) and not (args.portrait or args.raw12_video):
+        parser.error('portrait hook diagnostics require --portrait or --raw12-video')
+    if sum(portrait_hook_options) > 1:
+        parser.error('portrait hook diagnostic options are mutually exclusive')
+
+    portrait = args.portrait or args.evf or args.focus_probe or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook
+    portrait_draw_hook = args.portrait_draw_hook or args.portrait_nav_hook or args.portrait_touch_hook or args.portrait_live_hook or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
+    portrait_nav_hook = args.portrait_nav_hook or args.portrait_touch_hook or args.portrait_live_hook or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
+    portrait_touch_hook = args.portrait_touch_hook or args.portrait_live_hook or args.portrait_live_probe_hook or args.portrait_live_invalidate_probe_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
+    portrait_live_hook = args.portrait_touch_hook or args.portrait_live_hook
+    portrait_touch_slot_hook = args.portrait_touch_hook or args.portrait_touch_slot_hook or args.portrait_page_hook or args.portrait_menu_refresh_hook
+    configuration = dict(portrait=portrait,
+                         portrait_hooks=portrait and not args.portrait_no_hooks,
+                         portrait_draw_hook=portrait and portrait_draw_hook,
+                         portrait_nav_hook=portrait and portrait_nav_hook,
+                         portrait_touch_hook=portrait and portrait_touch_hook,
+                         portrait_live_hook=portrait and portrait_live_hook,
+                         portrait_touch_slot_hook=portrait and portrait_touch_slot_hook,
+                         portrait_page_hook=portrait and (args.portrait_page_hook or args.portrait_menu_refresh_hook),
+                         portrait_menu_refresh_hook=portrait and args.portrait_menu_refresh_hook,
+                         portrait_live_probe_hook=portrait and args.portrait_live_probe_hook,
+                         portrait_live_invalidate_probe_hook=portrait and args.portrait_live_invalidate_probe_hook,
+                         evf=args.evf, movie=args.movie,
                          video_rotation=args.video_rotation,
                          raw12_video=args.raw12_video, raw_menu_test=args.raw_menu_test,
                          raw12_video_source_trace=args.raw12_video_source_trace,
@@ -103,10 +148,12 @@ def main():
                          menu_snapshot_diag=args.menu_snapshot_diag,
                          menu_sdk_test=args.menu_sdk_test, histogram=False,
                          module_config=not args.no_module_config,
-                         loaded_indicator=not args.no_loaded_indicator and not args.no_module_config)
+                         loaded_indicator=not args.no_loaded_indicator and not args.no_module_config,
+                         portrait_menu=False)
     raw12_hook = args.nef_dump or args.write_bench or args.raw12_video
     raw12_export = args.nef_dump or args.write_bench
     defines = [f'Z62_WITH_PORTRAIT={int(portrait)}',
+               'Z62_PORTRAIT_NO_MENU=1',
                f'Z62_WITH_LOADED_INDICATOR={int(not args.no_loaded_indicator and not args.no_module_config)}',
                f'Z62_WITH_MODULE_CONFIG={int(not args.no_module_config)}',
                f'Z62_MENU_PAGE_DIAG={int(args.menu_page_diag)}',
@@ -132,7 +179,17 @@ def main():
                f'Z62_NEF_DUMP={int(args.nef_dump)}',
                f'Z62_RAW12_WRITE_BENCH={int(args.write_bench)}',
                f'Z62_RAW12_BENCH_VOLUME={ord(args.write_bench_volume) if args.write_bench_volume != "auto" else 0}',
-               f'Z62_EVF_PORTRAIT={int(args.evf)}']
+               f'Z62_EVF_PORTRAIT={int(args.evf)}',
+               f'Z62_PORTRAIT_NO_HOOKS={int(args.portrait_no_hooks)}',
+               f'Z62_PORTRAIT_DRAW_HOOK={int(portrait_draw_hook)}',
+               f'Z62_PORTRAIT_NAV_HOOK={int(portrait_nav_hook)}',
+               f'Z62_PORTRAIT_TOUCH_HOOK={int(portrait_touch_hook)}',
+               f'Z62_PORTRAIT_LIVE_HOOK={int(portrait_live_hook)}',
+               f'Z62_PORTRAIT_LIVE_PROBE_HOOK={int(args.portrait_live_probe_hook)}',
+               f'Z62_PORTRAIT_LIVE_INVALIDATE_PROBE_HOOK={int(args.portrait_live_invalidate_probe_hook)}',
+               f'Z62_PORTRAIT_TOUCH_SLOT_HOOK={int(portrait_touch_slot_hook)}',
+               f'Z62_PORTRAIT_PAGE_HOOK={int(args.portrait_page_hook or args.portrait_menu_refresh_hook)}',
+               f'Z62_PORTRAIT_MENU_REFRESH_HOOK={int(args.portrait_menu_refresh_hook)}']
     if args.focus_probe:
         defines.append('Z62_FOCUS_PROBE=1')
 

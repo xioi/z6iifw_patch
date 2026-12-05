@@ -77,6 +77,11 @@ z62_u32 z62_main(const struct z62_api *api)
 #if Z62_WITH_MOVIE_ROTATION
     if (!movie_rot_ready()) return 4;
 #endif
+#if Z62_WITH_PORTRAIT
+    if (!histogram_horizon_ready(api)) return 3;
+    z62_u32 result=portrait_init(api);
+    if (result) return result;
+#endif
 #if Z62_WITH_RAW12
     z62_u32 raw12_result=raw12_install();
     if (raw12_result) return 4+raw12_result;
@@ -84,11 +89,6 @@ z62_u32 z62_main(const struct z62_api *api)
 #if Z62_WITH_RAW12_HOOK_ONLY
     z62_u32 raw12_hook_result=raw12_hook_only_install();
     if (raw12_hook_result) return 8+raw12_hook_result;
-#endif
-#if Z62_WITH_PORTRAIT
-    if (!histogram_horizon_ready(api)) return 3;
-    z62_u32 result=portrait_init(api);
-    if (result) return result;
 #endif
 #if Z62_WITH_MOVIE
     movie_limit_install();

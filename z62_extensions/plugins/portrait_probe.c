@@ -139,6 +139,7 @@ static void sample_lcd_draw(u32 command,u32 orientation,const volatile u32 *payl
 #endif
 
 /* The native graphics task calls this slot for each dequeued message. */
+#if !Z62_PORTRAIT_NO_HOOKS
 static void observe_draw(volatile u32 *message)
 {
 #ifdef Z62_PHOTO_ZEBRA
@@ -174,6 +175,7 @@ static void observe_draw(volatile u32 *message)
     }
     CALL(DRAW_DISPATCH,void,const volatile u32 *)(message);
 }
+#endif
 
 #if Z62_PORTRAIT_TRACE
 /* File I/O happens only on confirmation of the owned setup row. */
@@ -244,9 +246,15 @@ z62_u32 z62_main(const struct z62_api *api)
     u32 result=z62_menu_install(&menu,"Portrait probe: export log",export_probe);
 #endif
     if (result) return result;
+#if !Z62_PORTRAIT_NO_HOOKS && Z62_PORTRAIT_DRAW_HOOK
     __asm__ volatile("dmb sy" ::: "memory");
     WORD(DRAW_SLOT)=(u32)observe_draw;
-#ifdef Z62_PORTRAIT_MENU
+#endif
+#if !Z62_PORTRAIT_NO_HOOKS && Z62_PORTRAIT_NAV_HOOK
+    portrait_install();
+#elif !Z62_PORTRAIT_NO_HOOKS && !Z62_PORTRAIT_DRAW_HOOK
+    __asm__ volatile("dmb sy" ::: "memory");
+    WORD(DRAW_SLOT)=(u32)observe_draw;
     portrait_install();
 #endif
     return 0;

@@ -13,7 +13,7 @@
 #endif
 #define MODULE_CONFIG_CALL(a,r,...) ((r (*)(__VA_ARGS__))(a))
 
-#if Z62_RAW12_VIDEO
+#if Z62_RAW12_VIDEO && Z62_WITH_MODULE_CONFIG
 #include "native_menu.h"
 #define MODULE_CONFIG_RAW_MENU_ROW (Z62_WITH_LOADED_INDICATOR ? 1u : 0u)
 #endif
